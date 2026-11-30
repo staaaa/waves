@@ -1,0 +1,296 @@
+Shader "OceanFFT/OceanSurface"
+{
+    Properties
+    {
+        [NoScaleOffset] _DisplacementMap ("Displacement Map", 2D) = "black" {}
+        [NoScaleOffset] _NormalMap ("Normal Map", 2D) = "bump" {}
+
+        _BaseColor ("Base Color", Color) = (0.055, 0.24, 0.39, 1)
+        _TroughColor ("Trough Color", Color) = (0.012, 0.055, 0.11, 1)
+        _CrestTint ("Crest Tint", Color) = (0.14, 0.44, 0.58, 1)
+        _WireColor ("Wireframe Line Color", Color) = (0.25, 0.90, 1.0, 1)
+        _WireBgColor ("Wireframe Base Color", Color) = (0.025, 0.075, 0.14, 1)
+
+        _Smoothness ("Smoothness", Range(0, 1)) = 0.72
+        _SpecularStrength ("Specular Strength", Range(0, 2)) = 0.45
+
+        _PatchSize ("Patch Size L", Float) = 100
+        _MeshResolution ("Mesh Resolution", Float) = 128
+        _HeightVisRange ("Height Visualization Range", Float) = 4
+        _DebugMode ("Debug Mode (0:Shaded 1:Wire 2:Normals)", Int) = 0
+    }
+
+    SubShader
+    {
+        Tags
+        {
+            "RenderType" = "Opaque"
+            "RenderPipeline" = "UniversalPipeline"
+            "Queue" = "Geometry"
+        }
+
+        HLSLINCLUDE
+        #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+
+        TEXTURE2D(_DisplacementMap);
+        SAMPLER(sampler_DisplacementMap);
+
+        TEXTURE2D(_NormalMap);
+        SAMPLER(sampler_NormalMap);
+
+        CBUFFER_START(UnityPerMaterial)
+            half4 _BaseColor;
+            half4 _TroughColor;
+            half4 _CrestTint;
+            half4 _WireColor;
+            half4 _WireBgColor;
+            half _Smoothness;
+            half _SpecularStrength;
+            float _PatchSize;
+            float _MeshResolution;
+            float _HeightVisRange;
+            int _DebugMode;
+        CBUFFER_END
+
+        struct OceanDisplacedVertex
+        {
+            float3 positionWS;
+            float2 oceanUV;
+            float waveHeight;
+        };
+
+        OceanDisplacedVertex DisplaceOceanVertex(float3 positionOS)
+        {
+            OceanDisplacedVertex o;
+            float3 baseWS = TransformObjectToWorld(positionOS);
+            float invPatch = 1.0 / max(_PatchSize, 0.001);
+            o.oceanUV = baseWS.xz * invPatch;
+
+            float3 disp = SAMPLE_TEXTURE2D_LOD(_DisplacementMap, sampler_DisplacementMap, o.oceanUV, 0).xyz;
+            o.positionWS = baseWS + disp;
+            o.waveHeight = disp.y;
+            return o;
+        }
+        ENDHLSL
+
+        Pass
+        {
+            Name "ForwardLit"
+            Tags { "LightMode" = "UniversalForward" }
+
+            Cull Back
+            ZWrite On
+            ZTest LEqual
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex vert
+            #pragma fragment frag
+
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile _ _SHADOWS_SOFT
+            #pragma multi_compile_fog
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                float3 positionWS : TEXCOORD0;
+                float2 oceanUV : TEXCOORD1;
+                float2 meshGridUV : TEXCOORD2;
+                float waveHeight : TEXCOORD3;
+                float fogFactor : TEXCOORD4;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            Varyings vert(Attributes input)
+            {
+                Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
+
+                OceanDisplacedVertex disp = DisplaceOceanVertex(input.positionOS.xyz);
+
+                output.positionWS = disp.positionWS;
+                output.positionCS = TransformWorldToHClip(disp.positionWS);
+                output.oceanUV = disp.oceanUV;
+                output.meshGridUV = input.uv * _MeshResolution;
+                output.waveHeight = disp.waveHeight;
+                output.fogFactor = ComputeFogFactor(output.positionCS.z);
+                return output;
+            }
+
+            half4 frag(Varyings input) : SV_Target
+            {
+                UNITY_SETUP_INSTANCE_ID(input);
+
+                float3 sampledNormal = SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, input.oceanUV).xyz;
+                half3 normalWS = normalize(half3(TransformObjectToWorldNormal(sampledNormal)));
+                half3 viewDirWS = half3(GetWorldSpaceNormalizeViewDir(input.positionWS));
+
+                if (_DebugMode == 2)
+                {
+                    half3 normColor = saturate(normalWS * 0.5h + 0.5h);
+                    return half4(MixFog(normColor, input.fogFactor), 1.0h);
+                }
+
+                float4 shadowCoord = TransformWorldToShadowCoord(input.positionWS);
+                Light mainLight = GetMainLight(shadowCoord);
+
+                half NdotL = saturate(dot(normalWS, mainLight.direction));
+                half shadowAtten = mainLight.distanceAttenuation * mainLight.shadowAttenuation;
+
+                float hFactor = saturate(input.waveHeight / max(_HeightVisRange, 0.1) * 0.5 + 0.5);
+                half3 baseAlbedo = lerp(_TroughColor.rgb, _BaseColor.rgb, smoothstep(0.0, 0.65, hFactor));
+                baseAlbedo = lerp(baseAlbedo, _CrestTint.rgb, smoothstep(0.65, 1.0, hFactor) * 0.45h);
+
+                if (_DebugMode == 1)
+                {
+                    baseAlbedo = _WireBgColor.rgb;
+                }
+
+                half3 ambient = baseAlbedo * SampleSH(normalWS);
+                half3 diffuse = baseAlbedo * mainLight.color * (NdotL * shadowAtten);
+
+                half3 halfVec = SafeNormalize(mainLight.direction + viewDirWS);
+                half NdotH = saturate(dot(normalWS, halfVec));
+                half specPower = exp2(10.0h * _Smoothness + 1.0h);
+                half3 specular = mainLight.color * (pow(NdotH, specPower) * _SpecularStrength * shadowAtten * NdotL);
+
+                half3 color = ambient + diffuse + specular;
+
+                if (_DebugMode == 1)
+                {
+                    float2 cellUV = input.meshGridUV;
+                    float2 grid = abs(frac(cellUV - 0.5) - 0.5) / max(fwidth(cellUV), 1e-5);
+                    float quadLine = 1.0 - saturate(min(grid.x, grid.y));
+
+                    float diagCoord = cellUV.x + cellUV.y;
+                    float diagDist = abs(frac(diagCoord - 0.5) - 0.5) / max(fwidth(diagCoord), 1e-5);
+                    float diagLine = (1.0 - saturate(diagDist)) * 0.4;
+
+                    float wireMask = saturate(max(quadLine, diagLine));
+                    color = lerp(color, _WireColor.rgb, wireMask);
+                }
+
+                color = MixFog(color, input.fogFactor);
+                return half4(color, 1.0h);
+            }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode" = "ShadowCaster" }
+
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex ShadowVert
+            #pragma fragment ShadowFrag
+            #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
+
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
+
+            float3 _LightDirection;
+            float3 _LightPosition;
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            Varyings ShadowVert(Attributes input)
+            {
+                Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
+
+                OceanDisplacedVertex disp = DisplaceOceanVertex(input.positionOS.xyz);
+                float3 sampledNormal = SAMPLE_TEXTURE2D_LOD(_NormalMap, sampler_NormalMap, disp.oceanUV, 0).xyz;
+                float3 normalWS = normalize(TransformObjectToWorldNormal(sampledNormal));
+
+            #if _CASTING_PUNCTUAL_LIGHT_SHADOW
+                float3 lightDirWS = normalize(_LightPosition - disp.positionWS);
+            #else
+                float3 lightDirWS = _LightDirection;
+            #endif
+
+                float4 positionCS = TransformWorldToHClip(ApplyShadowBias(disp.positionWS, normalWS, lightDirWS));
+                output.positionCS = ApplyShadowClamping(positionCS);
+                return output;
+            }
+
+            half4 ShadowFrag(Varyings input) : SV_Target
+            {
+                return 0;
+            }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            Name "DepthOnly"
+            Tags { "LightMode" = "DepthOnly" }
+
+            ZWrite On
+            ColorMask R
+            Cull Back
+
+            HLSLPROGRAM
+            #pragma target 4.5
+            #pragma vertex DepthVert
+            #pragma fragment DepthFrag
+
+            struct Attributes
+            {
+                float4 positionOS : POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct Varyings
+            {
+                float4 positionCS : SV_POSITION;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            Varyings DepthVert(Attributes input)
+            {
+                Varyings output;
+                UNITY_SETUP_INSTANCE_ID(input);
+                UNITY_TRANSFER_INSTANCE_ID(input, output);
+
+                OceanDisplacedVertex disp = DisplaceOceanVertex(input.positionOS.xyz);
+                output.positionCS = TransformWorldToHClip(disp.positionWS);
+                return output;
+            }
+
+            half DepthFrag(Varyings input) : SV_Target
+            {
+                return input.positionCS.z;
+            }
+            ENDHLSL
+        }
+    }
+}

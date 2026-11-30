@@ -1,0 +1,293 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace OceanFFT
+{
+    /// <summary>
+    /// Coordinates the Tessendorf GPU IFFT solver, tiled ocean mesh generation, and URP material binding.
+    /// </summary>
+    [ExecuteAlways]
+    public class OceanSimulation : MonoBehaviour
+    {
+        private static readonly int PropDisplacementMap = Shader.PropertyToID("_DisplacementMap");
+        private static readonly int PropNormalMap = Shader.PropertyToID("_NormalMap");
+        private static readonly int PropPatchSize = Shader.PropertyToID("_PatchSize");
+        private static readonly int PropMeshResolution = Shader.PropertyToID("_MeshResolution");
+        private static readonly int PropDebugMode = Shader.PropertyToID("_DebugMode");
+        private static readonly int PropHeightVisRange = Shader.PropertyToID("_HeightVisRange");
+
+        [Header("Assets")]
+        [SerializeField] private ComputeShader fftComputeShader;
+        [SerializeField] private Material oceanMaterial;
+
+        [Header("Simulation Parameters")]
+        [SerializeField] private OceanParameters parameters = OceanParameters.Default;
+
+        private readonly List<GameObject> _tileObjects = new List<GameObject>();
+        private OceanFFTSolver _solver;
+        private Mesh _tileMesh;
+        private OceanParameters _appliedParameters;
+        private bool _hasAppliedOnce;
+        private bool _spectrumDirty = true;
+        private bool _meshDirty = true;
+        private bool _loggedMissingAssets;
+        private float _simTime;
+
+        public OceanParameters Parameters => parameters;
+        public int VerticesPerTile => (parameters.meshResolution + 1) * (parameters.meshResolution + 1);
+        public int TotalTileCount => Mathf.Max(1, parameters.tileCountX) * Mathf.Max(1, parameters.tileCountZ);
+        public int TotalVertices => VerticesPerTile * TotalTileCount;
+        public int TotalTriangles => parameters.meshResolution * parameters.meshResolution * 2 * TotalTileCount;
+        public bool Is32BitIndexFormat => _tileMesh != null && _tileMesh.indexFormat == IndexFormat.UInt32;
+        public float SimulationTime => _simTime;
+
+        public void SetAssets(ComputeShader computeShader, Material material)
+        {
+            fftComputeShader = computeShader;
+            oceanMaterial = material;
+            _spectrumDirty = true;
+            _meshDirty = true;
+        }
+
+        public void SetParameters(in OceanParameters updated)
+        {
+            OceanParameters clamped = ClampParameters(updated);
+
+            if (!_hasAppliedOnce || !clamped.SpectrumEquals(_appliedParameters))
+                _spectrumDirty = true;
+
+            if (!_hasAppliedOnce || !clamped.MeshEquals(_appliedParameters))
+                _meshDirty = true;
+
+            parameters = clamped;
+        }
+
+        public void ApplyPreset(OceanPresetType preset)
+        {
+            OceanParameters next = parameters;
+            next.ApplyPresetWaveSettings(preset);
+            SetParameters(next);
+        }
+
+        public void ResetSimulationTime()
+        {
+            _simTime = 0f;
+        }
+
+        private void OnEnable()
+        {
+            ResolveMissingAssets();
+            parameters = ClampParameters(parameters);
+            _hasAppliedOnce = false;
+            _spectrumDirty = true;
+            _meshDirty = true;
+            InitializeAndStep(0f);
+
+            if (Application.isPlaying)
+            {
+                Debug.Log($"[OceanSimulation] Active: compute={(fftComputeShader != null ? fftComputeShader.name : "NULL")}, mat={(oceanMaterial != null ? oceanMaterial.name : "NULL")}, tiles={_tileObjects.Count}, vtxPerTile={VerticesPerTile}");
+            }
+        }
+
+        private void ResolveMissingAssets()
+        {
+#if UNITY_EDITOR
+            if (fftComputeShader == null)
+                fftComputeShader = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/OceanFFT/Shaders/OceanFFT.compute");
+            if (oceanMaterial == null)
+                oceanMaterial = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/OceanFFT/Materials/OceanSurface.mat");
+#endif
+            if (oceanMaterial == null)
+            {
+                Shader s = Shader.Find("OceanFFT/OceanSurface");
+                if (s != null)
+                    oceanMaterial = new Material(s);
+            }
+        }
+
+        private void OnValidate()
+        {
+            parameters = ClampParameters(parameters);
+            _spectrumDirty = true;
+            _meshDirty = true;
+        }
+
+        private void Update()
+        {
+            float dt = Application.isPlaying ? Time.deltaTime : 0f;
+            if (!parameters.paused)
+                _simTime += dt * parameters.timeScale;
+
+            InitializeAndStep(dt);
+        }
+
+        private void OnDisable()
+        {
+            CleanupResources();
+        }
+
+        private void OnDestroy()
+        {
+            CleanupResources();
+        }
+
+        private void InitializeAndStep(float _)
+        {
+            if (fftComputeShader == null || oceanMaterial == null)
+            {
+                if (Application.isPlaying && !_loggedMissingAssets)
+                {
+                    _loggedMissingAssets = true;
+                    Debug.LogError($"[OceanSimulation] Missing assets! compute={(fftComputeShader != null)}, material={(oceanMaterial != null)}");
+                }
+                return;
+            }
+
+            if (_solver == null)
+                _solver = new OceanFFTSolver(fftComputeShader);
+
+            if (_spectrumDirty || !_hasAppliedOnce)
+            {
+                _solver.RebuildInitialSpectrum(parameters);
+                _spectrumDirty = false;
+            }
+
+            if (_meshDirty || _tileMesh == null || !_hasAppliedOnce)
+            {
+                RebuildMeshAndTiles();
+                _meshDirty = false;
+            }
+            else
+            {
+                float maxH = parameters.EstimateMaxWaveHeight();
+                OceanMeshGenerator.UpdateMeshBounds(_tileMesh, parameters.patchSize, maxH, maxH * parameters.choppiness);
+            }
+
+            _solver.Evaluate(parameters, _simTime);
+            BindMaterialProperties();
+
+            _appliedParameters = parameters;
+            _hasAppliedOnce = true;
+        }
+
+        private void RebuildMeshAndTiles()
+        {
+            float maxH = parameters.EstimateMaxWaveHeight();
+            _tileMesh = OceanMeshGenerator.BuildTileMesh(
+                parameters.meshResolution,
+                parameters.patchSize,
+                maxH,
+                maxH * parameters.choppiness,
+                _tileMesh
+            );
+
+            ClearTileObjects();
+
+            int countX = Mathf.Max(1, parameters.tileCountX);
+            int countZ = Mathf.Max(1, parameters.tileCountZ);
+            float patch = parameters.patchSize;
+            float offsetX = (countX - 1) * 0.5f * patch;
+            float offsetZ = (countZ - 1) * 0.5f * patch;
+
+            for (int z = 0; z < countZ; z++)
+            {
+                for (int x = 0; x < countX; x++)
+                {
+                    GameObject tileGo = new GameObject($"OceanTile_{x}_{z}");
+                    tileGo.hideFlags = HideFlags.DontSave;
+                    tileGo.transform.SetParent(transform, false);
+                    tileGo.transform.localPosition = new Vector3(x * patch - offsetX, 0f, z * patch - offsetZ);
+                    tileGo.transform.localRotation = Quaternion.identity;
+                    tileGo.transform.localScale = Vector3.one;
+
+                    MeshFilter mf = tileGo.AddComponent<MeshFilter>();
+                    mf.sharedMesh = _tileMesh;
+
+                    MeshRenderer mr = tileGo.AddComponent<MeshRenderer>();
+                    mr.sharedMaterial = oceanMaterial;
+                    mr.shadowCastingMode = ShadowCastingMode.On;
+                    mr.receiveShadows = true;
+
+                    _tileObjects.Add(tileGo);
+                }
+            }
+        }
+
+        private void BindMaterialProperties()
+        {
+            if (oceanMaterial == null || _solver == null)
+                return;
+
+            oceanMaterial.SetTexture(PropDisplacementMap, _solver.DisplacementMap);
+            oceanMaterial.SetTexture(PropNormalMap, _solver.NormalMap);
+            oceanMaterial.SetFloat(PropPatchSize, Mathf.Max(parameters.patchSize, 0.1f));
+            oceanMaterial.SetFloat(PropMeshResolution, parameters.meshResolution);
+            oceanMaterial.SetInt(PropDebugMode, (int)parameters.debugViewMode);
+            oceanMaterial.SetFloat(PropHeightVisRange, Mathf.Max(parameters.EstimateMaxWaveHeight() * 0.65f, 1f));
+        }
+
+        private void ClearTileObjects()
+        {
+            for (int i = 0; i < _tileObjects.Count; i++)
+            {
+                DestroyObjectSafe(_tileObjects[i]);
+            }
+            _tileObjects.Clear();
+
+            // Clean up any leftover tile children across domain reloads
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                Transform child = transform.GetChild(i);
+                if (child.name.StartsWith("OceanTile_"))
+                    DestroyObjectSafe(child.gameObject);
+            }
+        }
+
+        private void CleanupResources()
+        {
+            ClearTileObjects();
+
+            if (_solver != null)
+            {
+                _solver.Dispose();
+                _solver = null;
+            }
+
+            if (_tileMesh != null)
+            {
+                DestroyObjectSafe(_tileMesh);
+                _tileMesh = null;
+            }
+
+            _hasAppliedOnce = false;
+        }
+
+        private static OceanParameters ClampParameters(OceanParameters p)
+        {
+            p.windSpeed = Mathf.Clamp(p.windSpeed, 1f, 40f);
+            p.windDirectionDeg = Mathf.Repeat(p.windDirectionDeg, 360f);
+            p.amplitude = Mathf.Clamp(p.amplitude, 0.0005f, 0.04f);
+            p.smallWaveSuppression = Mathf.Clamp(p.smallWaveSuppression, 0.01f, 2f);
+            p.directionalPower = Mathf.Clamp(p.directionalPower, 1f, 8f);
+            p.choppiness = Mathf.Clamp(p.choppiness, 0f, 2.5f);
+            p.patchSize = Mathf.Clamp(p.patchSize, 20f, 300f);
+            p.meshResolution = Mathf.Clamp(p.meshResolution, 32, 256);
+            p.tileCountX = Mathf.Clamp(p.tileCountX, 1, 5);
+            p.tileCountZ = Mathf.Clamp(p.tileCountZ, 1, 5);
+            p.timeScale = Mathf.Clamp(p.timeScale, 0f, 3f);
+            return p;
+        }
+
+        private static void DestroyObjectSafe(Object obj)
+        {
+            if (obj == null)
+                return;
+
+            if (Application.isPlaying)
+                Destroy(obj);
+            else
+                DestroyImmediate(obj);
+        }
+    }
+}

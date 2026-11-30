@@ -1,0 +1,282 @@
+#pragma kernel ComputeInitialSpectrum
+#pragma kernel ComputeButterfly
+#pragma kernel EvolveSpectrum
+#pragma kernel IFFTHorizontal
+#pragma kernel IFFTVertical
+#pragma kernel FinalizeTextures
+
+#define PI 3.14159265359
+#define TWO_PI 6.28318530718
+#define GRAVITY 9.81
+
+// Simulation parameters
+uint _Resolution;
+uint _Log2N;
+uint _Stage;
+uint _Seed;
+
+float _PatchSize;
+float _WindSpeed;
+float2 _WindDirection;
+float _Amplitude;
+float _SmallWaveSuppression;
+float _DirectionalPower;
+float _Choppiness;
+float _SimTime;
+
+// Buffers / Textures
+RWTexture2D<float4> _InitialSpectrum; // xy: h0(k), z: omega(k), w: unused
+RWTexture2D<float4> _ButterflyTex;    // xy: twiddle, z: topIdx, w: botIdx
+
+Texture2D<float4> _InitialSpectrumRO;
+Texture2D<float4> _ButterflyTexRO;
+
+Texture2D<float4> _Src0;              // xy: h, zw: Dx + i*Dz
+Texture2D<float2> _Src1;              // xy: Sx + i*Sz
+RWTexture2D<float4> _Dst0;
+RWTexture2D<float2> _Dst1;
+
+RWTexture2D<float4> _DisplacementMap; // xyz: (Dx*lambda, h, Dz*lambda), w: 1
+RWTexture2D<float4> _NormalMap;       // xyz: normalize(-Sx, 1, -Sz), w: 1
+
+float2 CMul(float2 a, float2 b)
+{
+    return float2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+uint HashUint(uint x)
+{
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+float HashToFloat01(uint h)
+{
+    // Map [0, 2^24-1] to (0, 1] strictly > 0 for safe log()
+    return ((h >> 8) + 1.0) / 16777216.0;
+}
+
+float2 GaussianPair(uint2 id, uint seed)
+{
+    uint s = id.x * 1973u + id.y * 9277u + seed * 26699u + 1337u;
+    float u1 = HashToFloat01(HashUint(s));
+    float u2 = HashToFloat01(HashUint(s ^ 0x9e3779b9u));
+
+    float mag = sqrt(-2.0 * log(max(u1, 1e-7)));
+    float ang = TWO_PI * u2;
+    return float2(mag * cos(ang), mag * sin(ang));
+}
+
+uint ReverseBits(uint v, uint bits)
+{
+    uint r = 0u;
+    for (uint b = 0u; b < bits; b++)
+    {
+        r = (r << 1u) | (v & 1u);
+        v >>= 1u;
+    }
+    return r;
+}
+
+[numthreads(8, 8, 1)]
+void ComputeInitialSpectrum(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    int halfN = (int)(_Resolution >> 1);
+    int n = (int)id.x - halfN;
+    int m = (int)id.y - halfN;
+
+    float dk = TWO_PI / max(_PatchSize, 0.001);
+    float2 k = float2(n, m) * dk;
+    float kLen = length(k);
+
+    if (kLen < 1e-5)
+    {
+        _InitialSpectrum[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float k2 = kLen * kLen;
+    float k4 = k2 * k2;
+    float Lw = max((_WindSpeed * _WindSpeed) / GRAVITY, 0.001);
+    float kLw2 = k2 * Lw * Lw;
+
+    float2 kHat = k / kLen;
+    float kDotW = abs(dot(kHat, _WindDirection));
+    float directional = pow(max(kDotW, 1e-5), _DirectionalPower);
+    float smallWaveDamp = exp(-k2 * _SmallWaveSuppression * _SmallWaveSuppression);
+
+    // Phillips spectrum integrated over discrete mode area dk^2 so RMS wave height stays physically consistent across N and L
+    float phillips = _Amplitude * (exp(-1.0 / max(kLw2, 1e-6)) / k4) * directional * smallWaveDamp;
+    float modeVariance = phillips * dk * dk;
+
+    float2 gauss = GaussianPair(id.xy, _Seed);
+    float2 h0 = gauss * sqrt(max(modeVariance, 0.0) * 0.5);
+    float omega = sqrt(GRAVITY * kLen);
+
+    _InitialSpectrum[id.xy] = float4(h0.x, h0.y, omega, 0.0);
+}
+
+[numthreads(8, 8, 1)]
+void ComputeButterfly(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Log2N || id.y >= _Resolution)
+        return;
+
+    uint stage = id.x;
+    uint i = id.y;
+
+    uint span = 1u << stage;
+    uint wing = span << 1;
+    uint groupOffset = i % wing;
+
+    // Positive sign (+2*PI) for inverse DFT: exp(+i * 2*PI * k / N)
+    float angle = TWO_PI * (float)groupOffset / (float)wing;
+    float2 twiddle = float2(cos(angle), sin(angle));
+
+    uint topIdx;
+    uint botIdx;
+    if (stage == 0u)
+    {
+        uint pairBase = i - groupOffset;
+        topIdx = ReverseBits(pairBase, _Log2N);
+        botIdx = ReverseBits(pairBase + 1u, _Log2N);
+    }
+    else
+    {
+        uint pairBase = (groupOffset < span) ? i : (i - span);
+        topIdx = pairBase;
+        botIdx = pairBase + span;
+    }
+
+    _ButterflyTex[id.xy] = float4(twiddle.x, twiddle.y, (float)topIdx, (float)botIdx);
+}
+
+[numthreads(8, 8, 1)]
+void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    float4 h0Data = _InitialSpectrumRO[id.xy];
+    uint2 negId = uint2((_Resolution - id.x) % _Resolution, (_Resolution - id.y) % _Resolution);
+    float2 h0Neg = _InitialSpectrumRO[negId].xy;
+    float2 h0NegConj = float2(h0Neg.x, -h0Neg.y);
+
+    float phase = h0Data.z * _SimTime;
+    float c = cos(phase);
+    float s = sin(phase);
+
+    float2 hTilde = CMul(h0Data.xy, float2(c, s)) + CMul(h0NegConj, float2(c, -s));
+
+    int halfN = (int)(_Resolution >> 1);
+    int n = (int)id.x - halfN;
+    int m = (int)id.y - halfN;
+
+    float dk = TWO_PI / max(_PatchSize, 0.001);
+    float2 k = float2(n, m) * dk;
+    float kLen = length(k);
+
+    // Pack Dx + i*Dz into one complex spectrum using linearity of IFFT
+    float2 dPacked = float2(0.0, 0.0);
+    if (kLen > 1e-5)
+    {
+        float2 kNorm = k / kLen;
+        // Dx_tilde = -i * kNorm.x * hTilde, Dz_tilde = -i * kNorm.y * hTilde
+        // Dx_tilde + i * Dz_tilde = (kNorm.y - i * kNorm.x) * hTilde
+        dPacked = float2(
+            kNorm.y * hTilde.x + kNorm.x * hTilde.y,
+            kNorm.y * hTilde.y - kNorm.x * hTilde.x
+        );
+    }
+
+    // Pack Sx + i*Sz into one complex spectrum:
+    // Sx_tilde = i * k.x * hTilde, Sz_tilde = i * k.y * hTilde
+    // Sx_tilde + i * Sz_tilde = (-k.y + i * k.x) * hTilde
+    float2 sPacked = float2(
+        -k.y * hTilde.x - k.x * hTilde.y,
+         k.x * hTilde.x - k.y * hTilde.y
+    );
+
+    _Dst0[id.xy] = float4(hTilde.x, hTilde.y, dPacked.x, dPacked.y);
+    _Dst1[id.xy] = sPacked;
+}
+
+[numthreads(8, 8, 1)]
+void IFFTHorizontal(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    float4 bf = _ButterflyTexRO[uint2(_Stage, id.x)];
+    float2 twiddle = bf.xy;
+    uint idxA = (uint)(bf.z + 0.5);
+    uint idxB = (uint)(bf.w + 0.5);
+
+    float4 p0 = _Src0[uint2(idxA, id.y)];
+    float4 q0 = _Src0[uint2(idxB, id.y)];
+    _Dst0[id.xy] = float4(
+        p0.xy + CMul(twiddle, q0.xy),
+        p0.zw + CMul(twiddle, q0.zw)
+    );
+
+    float2 p1 = _Src1[uint2(idxA, id.y)];
+    float2 q1 = _Src1[uint2(idxB, id.y)];
+    _Dst1[id.xy] = p1 + CMul(twiddle, q1);
+}
+
+[numthreads(8, 8, 1)]
+void IFFTVertical(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    float4 bf = _ButterflyTexRO[uint2(_Stage, id.y)];
+    float2 twiddle = bf.xy;
+    uint idxA = (uint)(bf.z + 0.5);
+    uint idxB = (uint)(bf.w + 0.5);
+
+    float4 p0 = _Src0[uint2(id.x, idxA)];
+    float4 q0 = _Src0[uint2(id.x, idxB)];
+    _Dst0[id.xy] = float4(
+        p0.xy + CMul(twiddle, q0.xy),
+        p0.zw + CMul(twiddle, q0.zw)
+    );
+
+    float2 p1 = _Src1[uint2(id.x, idxA)];
+    float2 q1 = _Src1[uint2(id.x, idxB)];
+    _Dst1[id.xy] = p1 + CMul(twiddle, q1);
+}
+
+[numthreads(8, 8, 1)]
+void FinalizeTextures(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    // Undo frequency-centering shift n' = n + N/2 via (-1)^(x + y)
+    float signFlip = (((id.x + id.y) & 1u) != 0u) ? -1.0 : 1.0;
+
+    float4 d0 = _Src0[id.xy] * signFlip;
+    float2 d1 = _Src1[id.xy] * signFlip;
+
+    float h = d0.x;
+
+    // With exp(+i k.x) IFFT and D = -i*(k/|k|)*h, subtracting lambda*D (x' = x - lambda*D)
+    // pinches crests into sharp peaks and broadens troughs per Tessendorf eq. 28/29.
+    float dx = -d0.z * _Choppiness;
+    float dz = -d0.w * _Choppiness;
+
+    float sx = d1.x;
+    float sz = d1.y;
+    float3 normal = normalize(float3(-sx, 1.0, -sz));
+
+    _DisplacementMap[id.xy] = float4(dx, h, dz, 1.0);
+    _NormalMap[id.xy] = float4(normal, 1.0);
+}
