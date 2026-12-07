@@ -1,0 +1,56 @@
+{
+    "defaultPreset": "Moderate",
+    "parameters": {
+        "windSpeed": 17.684682846069337,
+        "windDirectionDeg": 40.0,
+        "amplitude": 0.0210480485111475,
+        "smallWaveSuppression": 0.15000000596046449,
+        "directionalPower": 4.917417526245117,
+        "oppositeWaveFactor": 0.07375364005565644,
+        "seed": 1148406361,
+        "choppiness": 0.9935433864593506,
+        "patchSize": 193.54359436035157,
+        "geometryCutoff": 1.5,
+        "fftResolution": 256,
+        "meshResolution": 128,
+        "tileCountX": 10,
+        "tileCountZ": 10,
+        "waterColor": {
+            "r": 0.3050000071525574,
+            "g": 0.5379999876022339,
+            "b": 0.7260000109672546,
+            "a": 1.0
+        },
+        "secondaryColor": {
+            "r": 0.1599999964237213,
+            "g": 0.6399999856948853,
+            "b": 0.5799999833106995,
+            "a": 1.0
+        },
+        "foamColor": {
+            "r": 0.9300000071525574,
+            "g": 0.9599999785423279,
+            "b": 0.9700000286102295,
+            "a": 1.0
+        },
+        "foamIntensity": 0.8500000238418579,
+        "foamThreshold": 0.800000011920929,
+        "foamLifetime": 1.2000000476837159,
+        "environmentName": "belfast_sunset_puresky_2k",
+        "skyExposure": 1.0,
+        "skyRotationDeg": 0.0,
+        "sunAzimuthDeg": 135.0,
+        "sunElevationDeg": 35.0,
+        "sunColor": {
+            "r": 1.0,
+            "g": 0.9599999785423279,
+            "b": 0.8999999761581421,
+            "a": 1.0
+        },
+        "sunIntensity": 2.0,
+        "sunFollowsSky": true,
+        "timeScale": 1.0,
+        "paused": false,
+        "debugViewMode": 0
+    }
+}

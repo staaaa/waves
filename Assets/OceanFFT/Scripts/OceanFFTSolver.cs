@@ -77,7 +77,6 @@ namespace OceanFFT
         private readonly RenderTexture[] _fft0 = new RenderTexture[2];
         private readonly RenderTexture[] _fft1 = new RenderTexture[2];
 
-        // Pipeline inspector captures (allocated only while DebugCaptureEnabled).
         private RenderTexture _debugSpectrum;
         private RenderTexture _debugStage;
 

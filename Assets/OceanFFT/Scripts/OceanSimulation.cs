@@ -32,7 +32,6 @@ namespace OceanFFT
         [Header("Simulation Parameters")]
         [SerializeField] private OceanParameters parameters = OceanParameters.Default;
 
-        [Tooltip("Preset stored as 'defaultPreset' in config files. Does not change the current waves by itself.")]
         [SerializeField] private OceanPresetType defaultPreset = OceanPresetType.Moderate;
 
         private readonly List<GameObject> _tileObjects = new List<GameObject>();

@@ -158,8 +158,7 @@ namespace OceanFFT
 
             AddStage("1. H0(k)", OceanVisMode.ComplexLogPolar, 0, true, s => s.InitialSpectrum,
                 "Widmo startowe h0(k) = (ξr + i·ξi)·√(P(k)·Δk²/2), ξ ~ N(0,1). Środek obrazu to k = 0; piksel (i, j) to mod " +
-                "n = i - N/2, m = j - N/2. Jasność = log|h0|, kolor = faza. Widać płatek energii wzdłuż wiatru oraz wyzerowany " +
-                "pierwszy wiersz i kolumnę (Nyquist). Liczone tylko przy zmianie parametrów widma.\nKliknij piksel, aby wyizolować falę.");
+                "n = i - N/2, m = j - N/2. Jasność = log|h0|, kolor = faza\nKliknij piksel, aby wyizolować falę.");
             AddStage("2. ω(k)", OceanVisMode.UnsignedScalar, 2, false, s => s.InitialSpectrum,
                 "Relacja dyspersji dla głębokiej wody: ω(k) = √(g·|k|). Rośnie od środka (k = 0) na zewnątrz. Prędkość fazowa " +
                 "c = ω/k = √(g/k): długie fale (blisko środka) biegną szybciej niż krótkie. Zapisana w kanale z tekstury h0.");

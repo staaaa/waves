@@ -132,7 +132,7 @@ namespace OceanFFT
         public OceanDebugViewMode debugViewMode;
 
         public static readonly Color DefaultWaterColor = new Color(0.305f, 0.538f, 0.726f, 1f);
-        public static readonly Color DefaultSecondaryColor = new Color(0.16f, 0.64f, 0.58f, 1f); // oceanic aquamarine
+        public static readonly Color DefaultSecondaryColor = new Color(0.16f, 0.64f, 0.58f, 1f);
         public static readonly Color DefaultFoamColor = new Color(0.93f, 0.96f, 0.97f, 1f);
         public static readonly Color DefaultSunColor = new Color(1f, 0.96f, 0.9f, 1f);
         public const string DefaultEnvironmentName = "belfast_sunset_puresky_2k";
@@ -143,7 +143,7 @@ namespace OceanFFT
         {
             OceanParameters p = new OceanParameters
             {
-                seed = 42u,
+                seed = 12342134u,
                 fftResolution = OceanFFTResolution.Res256,
                 meshResolution = 128,
                 tileCountX = 3,
