@@ -15,7 +15,12 @@ namespace OceanFFT
     {
         Shaded = 0,
         Wireframe = 1,
-        Normals = 2
+        Normals = 2,
+        Height = 3,
+        Displacement = 4,
+        Jacobian = 5,
+        Foam = 6,
+        TileUV = 7
     }
 
     public enum OceanPresetType
@@ -118,7 +123,8 @@ namespace OceanFFT
         public bool sunFollowsSky;
 
         [Header("Time & Debug View")]
-        [Range(0f, 3f)]
+        [Tooltip("Simulation speed. Negative = time runs backwards (H(k,t) is analytic in t).")]
+        [Range(-3f, 3f)]
         public float timeScale;
 
         public bool paused;
