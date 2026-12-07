@@ -68,6 +68,19 @@ namespace OceanFFT
         private ColorPickerWidget _waterColorPicker;
         private ColorPickerWidget _secondaryColorPicker;
         private ColorPickerWidget _foamColorPicker;
+        private Text _hdriNameText;
+        private Slider _skyExposureSlider;
+        private Text _skyExposureVal;
+        private Slider _skyRotationSlider;
+        private Text _skyRotationVal;
+        private Slider _sunAzimuthSlider;
+        private Text _sunAzimuthVal;
+        private Slider _sunElevationSlider;
+        private Text _sunElevationVal;
+        private Slider _sunIntensitySlider;
+        private Text _sunIntensityVal;
+        private ColorPickerWidget _sunColorPicker;
+        private Text _sunFollowsSkyText;
         private Slider _foamIntensitySlider;
         private Text _foamIntensityVal;
         private Slider _foamThresholdSlider;
@@ -267,6 +280,7 @@ namespace OceanFFT
             BuildWindSection(content.transform);
             BuildGeometrySection(content.transform);
             BuildColorAndFoamSection(content.transform);
+            BuildSkySection(content.transform);
             BuildTimeAndControlsSection(content.transform);
             BuildConfigSection(content.transform);
         }
@@ -514,6 +528,74 @@ namespace OceanFFT
                 v => UpdateParameters((ref OceanParameters p) => p.foamLifetime = v));
         }
 
+        private void BuildSkySection(Transform parent)
+        {
+            Transform sec = CreateSection("Niebo i słońce", parent);
+
+            CreateText("HdriLbl", sec, "HDRI", 12, FontStyle.Bold, TextMutedColor, TextAnchor.MiddleLeft).gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
+            GameObject hdriRow = CreateHorizontalRow("HdriRow", sec, 26f, 6f);
+            CreateButton("HdriPrev", hdriRow.transform, "<", ButtonBgColor, 28f, 26f, () => CycleEnvironment(-1));
+            _hdriNameText = CreateText("HdriName", hdriRow.transform, "-", 11, FontStyle.Normal, TextPrimaryColor, TextAnchor.MiddleCenter);
+            _hdriNameText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _hdriNameText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+            CreateButton("HdriNext", hdriRow.transform, ">", ButtonBgColor, 28f, 26f, () => CycleEnvironment(1));
+
+            CreateSliderRow(sec, "Ekspozycja nieba", 0f, 4f, false,
+                out _skyExposureSlider, out _skyExposureVal,
+                v => UpdateParameters((ref OceanParameters p) => p.skyExposure = v));
+
+            CreateSliderRow(sec, "Obrót nieba", 0f, 360f, false,
+                out _skyRotationSlider, out _skyRotationVal,
+                v => UpdateParameters((ref OceanParameters p) => p.skyRotationDeg = v));
+
+            CreateSliderRow(sec, "Azymut słońca", 0f, 360f, false,
+                out _sunAzimuthSlider, out _sunAzimuthVal,
+                v => UpdateParameters((ref OceanParameters p) => p.sunAzimuthDeg = v));
+
+            CreateSliderRow(sec, "Wysokość słońca", -10f, 90f, false,
+                out _sunElevationSlider, out _sunElevationVal,
+                v => UpdateParameters((ref OceanParameters p) => p.sunElevationDeg = v));
+
+            CreateSliderRow(sec, "Natężenie słońca", 0f, 8f, false,
+                out _sunIntensitySlider, out _sunIntensityVal,
+                v => UpdateParameters((ref OceanParameters p) => p.sunIntensity = v));
+
+            _sunColorPicker = CreateColorPicker(sec, "Kolor słońca",
+                c => UpdateParameters((ref OceanParameters p) => p.sunColor = c));
+
+            Button followBtn = CreateButton("SunFollowsSky", sec, "Słońce obraca się z niebem", ButtonBgColor, 0f, 26f,
+                () => UpdateParameters((ref OceanParameters p) => p.sunFollowsSky = !p.sunFollowsSky));
+            _sunFollowsSkyText = followBtn.GetComponentInChildren<Text>();
+        }
+
+        private void CycleEnvironment(int step)
+        {
+            if (oceanSimulation == null)
+                return;
+
+            IReadOnlyList<Cubemap> maps = oceanSimulation.EnvironmentMaps;
+            if (maps.Count == 0)
+                return;
+
+            string current = oceanSimulation.Parameters.environmentName;
+            int index = -1;
+            for (int i = 0; i < maps.Count; i++)
+            {
+                if (maps[i] != null && maps[i].name == current)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            int next = index < 0 ? 0 : ((index + step) % maps.Count + maps.Count) % maps.Count;
+            if (maps[next] != null)
+            {
+                string name = maps[next].name;
+                UpdateParameters((ref OceanParameters p) => p.environmentName = name);
+            }
+        }
+
         private ColorPickerWidget CreateColorPicker(Transform parent, string label, Action<Color> onChanged)
         {
             ColorPickerWidget w = new ColorPickerWidget();
@@ -737,6 +819,29 @@ namespace OceanFFT
 
             _foamLifetimeSlider.SetValueWithoutNotify(p.foamLifetime);
             _foamLifetimeVal.text = p.foamLifetime <= 0f ? "off" : $"{p.foamLifetime:F1} s";
+
+            bool hdriFound = OceanEnvironment.FindMap(oceanSimulation.EnvironmentMaps, p.environmentName) != null;
+            _hdriNameText.text = hdriFound ? p.environmentName : $"brak: {p.environmentName}";
+
+            _skyExposureSlider.SetValueWithoutNotify(p.skyExposure);
+            _skyExposureVal.text = $"{p.skyExposure:F2}";
+
+            _skyRotationSlider.SetValueWithoutNotify(p.skyRotationDeg);
+            _skyRotationVal.text = $"{p.skyRotationDeg:F0}°";
+
+            _sunAzimuthSlider.SetValueWithoutNotify(p.sunAzimuthDeg);
+            _sunAzimuthVal.text = $"{p.sunAzimuthDeg:F0}°";
+
+            _sunElevationSlider.SetValueWithoutNotify(p.sunElevationDeg);
+            _sunElevationVal.text = $"{p.sunElevationDeg:F0}°";
+
+            _sunIntensitySlider.SetValueWithoutNotify(p.sunIntensity);
+            _sunIntensityVal.text = $"{p.sunIntensity:F2}";
+
+            SyncColorPicker(_sunColorPicker, p.sunColor);
+
+            if (_sunFollowsSkyText != null)
+                _sunFollowsSkyText.text = p.sunFollowsSky ? "Słońce obraca się z niebem: tak" : "Słońce obraca się z niebem: nie";
 
             _timeScaleSlider.SetValueWithoutNotify(p.timeScale);
             _timeScaleVal.text = $"{p.timeScale:F2}×";

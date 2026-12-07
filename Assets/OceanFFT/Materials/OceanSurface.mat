@@ -35,20 +35,20 @@ Material:
     - _DebugMode: 0
     m_Floats:
     - _DebugMode: 0
+    - _FoamIntensity: 0.85
+    - _FresnelStrength: 1
     - _HeightVisRange: 3.1869373
     - _MeshResolution: 128
     - _PatchSize: 100
+    - _ScatterStrength: 1
     - _Smoothness: 0.72
     - _SpecularStrength: 0.45
-    - _FoamIntensity: 0.85
-    - _FresnelStrength: 1
-    - _ScatterStrength: 1
     m_Colors:
-    - _BaseColor: {r: 0.30495727, g: 0.53799874, b: 0.7264151, a: 1}
+    - _BaseColor: {r: 0.305, g: 0.538, b: 0.726, a: 1}
     - _CrestTint: {r: 0.14, g: 0.44, b: 0.58, a: 1}
-    - _TroughColor: {r: 0.06933072, g: 0.19656108, b: 0.3584906, a: 1}
-    - _ScatterColor: {r: 0.16, g: 0.64, b: 0.58, a: 1}
     - _FoamColor: {r: 0.93, g: 0.96, b: 0.97, a: 1}
+    - _ScatterColor: {r: 0.16, g: 0.64, b: 0.58, a: 1}
+    - _TroughColor: {r: 0.06933072, g: 0.19656108, b: 0.3584906, a: 1}
     - _WireBgColor: {r: 0.025, g: 0.075, b: 0.14, a: 1}
     - _WireColor: {r: 1, g: 0.67668825, b: 0, a: 1}
   m_BuildTextureStacks: []

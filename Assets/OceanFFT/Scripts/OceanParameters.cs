@@ -93,6 +93,30 @@ namespace OceanFFT
         [Range(0f, 5f)]
         public float foamLifetime;
 
+        [Header("Sky & Sun")]
+        [Tooltip("Name of the HDRI cubemap used for skybox, ambient light and water reflections.")]
+        public string environmentName;
+
+        [Range(0f, 4f)]
+        public float skyExposure;
+
+        [Range(0f, 360f)]
+        public float skyRotationDeg;
+
+        [Range(0f, 360f)]
+        public float sunAzimuthDeg;
+
+        [Range(-10f, 90f)]
+        public float sunElevationDeg;
+
+        public Color sunColor;
+
+        [Range(0f, 8f)]
+        public float sunIntensity;
+
+        [Tooltip("Rotate the sun together with the sky, so a sun aligned with the HDRI stays aligned.")]
+        public bool sunFollowsSky;
+
         [Header("Time & Debug View")]
         [Range(0f, 3f)]
         public float timeScale;
@@ -104,6 +128,8 @@ namespace OceanFFT
         public static readonly Color DefaultWaterColor = new Color(0.305f, 0.538f, 0.726f, 1f);
         public static readonly Color DefaultSecondaryColor = new Color(0.16f, 0.64f, 0.58f, 1f); // oceanic aquamarine
         public static readonly Color DefaultFoamColor = new Color(0.93f, 0.96f, 0.97f, 1f);
+        public static readonly Color DefaultSunColor = new Color(1f, 0.96f, 0.9f, 1f);
+        public const string DefaultEnvironmentName = "kloofendal_48d_partly_cloudy_puresky_2k";
 
         public static OceanParameters Default => CreatePreset(OceanPresetType.Moderate);
 
@@ -126,6 +152,14 @@ namespace OceanFFT
                 foamIntensity = 0.85f,
                 foamThreshold = 0.8f,
                 foamLifetime = 1.2f,
+                environmentName = DefaultEnvironmentName,
+                skyExposure = 1f,
+                skyRotationDeg = 0f,
+                sunAzimuthDeg = 135f,
+                sunElevationDeg = 35f,
+                sunColor = DefaultSunColor,
+                sunIntensity = 2f,
+                sunFollowsSky = true,
                 debugViewMode = OceanDebugViewMode.Shaded
             };
 

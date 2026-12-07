@@ -137,6 +137,29 @@ Shader "OceanFFT/OceanSurface"
                 return output;
             }
 
+            // HDRI environment set globally by OceanEnvironment.
+            // _OceanEnvParams: x = sky rotation (rad), y = exposure, z = 1 if _OceanEnvMap is valid.
+            TEXTURECUBE(_OceanEnvMap);
+            SAMPLER(sampler_OceanEnvMap);
+            float4 _OceanEnvParams;
+
+            half3 SampleOceanEnvironment(half3 reflectDir, half perceptualRoughness)
+            {
+                if (_OceanEnvParams.z < 0.5)
+                    return GlossyEnvironmentReflection(reflectDir, perceptualRoughness, 1.0h);
+
+                // Never reflect the empty lower hemisphere of a "puresky" HDRI.
+                float3 dir = normalize(float3(reflectDir.x, max(reflectDir.y, 0.02), reflectDir.z));
+
+                // Same rotation as Skybox/Cubemap's RotateAroundYInDegrees so reflections match the sky.
+                float s, c;
+                sincos(_OceanEnvParams.x, s, c);
+                dir = float3(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z);
+
+                half mip = PerceptualRoughnessToMipmapLevel(perceptualRoughness);
+                return SAMPLE_TEXTURECUBE_LOD(_OceanEnvMap, sampler_OceanEnvMap, dir, mip).rgb * _OceanEnvParams.y;
+            }
+
             float Hash21(float2 p)
             {
                 p = frac(p * float2(123.34, 456.21));
@@ -205,7 +228,7 @@ Shader "OceanFFT/OceanSurface"
                 half fresnel = 0.02h + 0.98h * pow(1.0h - NdotV, 5.0h);
                 fresnel *= wire ? 0.0h : _FresnelStrength;
                 half3 reflectDir = reflect(-viewDirWS, normalWS);
-                half3 reflection = GlossyEnvironmentReflection(reflectDir, 1.0h - _Smoothness, 1.0h);
+                half3 reflection = SampleOceanEnvironment(reflectDir, 1.0h - _Smoothness);
 
                 half3 color = lerp(ambient + diffuse, reflection, fresnel) + specular;
 

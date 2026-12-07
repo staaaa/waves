@@ -25,6 +25,11 @@ namespace OceanFFT
         [SerializeField] private ComputeShader fftComputeShader;
         [SerializeField] private Material oceanMaterial;
 
+        [Header("Environment")]
+        [SerializeField] private Cubemap[] environmentMaps = new Cubemap[0];
+        [SerializeField] private Material skyboxMaterial;
+        [SerializeField] private Light sunLight;
+
         [Header("Simulation Parameters")]
         [SerializeField] private OceanParameters parameters = OceanParameters.Default;
 
@@ -40,6 +45,13 @@ namespace OceanFFT
         private bool _meshDirty = true;
         private bool _loggedMissingAssets;
         private float _simTime;
+        private readonly OceanEnvironment _environment = new OceanEnvironment();
+        private Material _fallbackSkybox;
+
+        public const string HdriFolder = "Assets/OceanFFT/HDRIs";
+        public const string SkyboxMaterialPath = "Assets/OceanFFT/Materials/OceanSkybox.mat";
+
+        public IReadOnlyList<Cubemap> EnvironmentMaps => environmentMaps ?? new Cubemap[0];
 
         public OceanParameters Parameters => parameters;
         public int VerticesPerTile => (parameters.meshResolution + 1) * (parameters.meshResolution + 1);
@@ -128,6 +140,7 @@ namespace OceanFFT
         private void OnEnable()
         {
             ResolveMissingAssets();
+            _environment.Invalidate();
             parameters = ClampParameters(parameters);
             _hasAppliedOnce = false;
             _spectrumDirty = true;
@@ -147,7 +160,25 @@ namespace OceanFFT
                 fftComputeShader = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/OceanFFT/Shaders/OceanFFT.compute");
             if (oceanMaterial == null)
                 oceanMaterial = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/OceanFFT/Materials/OceanSurface.mat");
+
+            RefreshEnvironmentMapsFromFolder();
+
+            if (skyboxMaterial == null)
+            {
+                skyboxMaterial = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>(SkyboxMaterialPath);
+                if (skyboxMaterial == null)
+                    UnityEditor.EditorApplication.delayCall += CreateSkyboxMaterialAsset;
+            }
 #endif
+            if (skyboxMaterial == null && _fallbackSkybox == null)
+            {
+                Shader skyShader = Shader.Find("Skybox/Cubemap");
+                if (skyShader != null)
+                    _fallbackSkybox = new Material(skyShader) { name = "OceanSkybox (runtime)", hideFlags = HideFlags.DontSave };
+            }
+
+            if (sunLight == null)
+                sunLight = FindSunLight();
             if (oceanMaterial == null)
             {
                 Shader s = Shader.Find("OceanFFT/OceanSurface");
@@ -155,6 +186,72 @@ namespace OceanFFT
                     oceanMaterial = new Material(s);
             }
         }
+
+        private static Light FindSunLight()
+        {
+            if (RenderSettings.sun != null)
+                return RenderSettings.sun;
+
+            Light[] lights = FindObjectsByType<Light>(FindObjectsSortMode.None);
+            for (int i = 0; i < lights.Length; i++)
+            {
+                if (lights[i].type == LightType.Directional)
+                    return lights[i];
+            }
+            return null;
+        }
+
+#if UNITY_EDITOR
+        private void RefreshEnvironmentMapsFromFolder()
+        {
+            if (!UnityEditor.AssetDatabase.IsValidFolder(HdriFolder))
+                return;
+
+            string[] guids = UnityEditor.AssetDatabase.FindAssets("t:Cubemap", new[] { HdriFolder });
+            List<Cubemap> found = new List<Cubemap>(guids.Length);
+            for (int i = 0; i < guids.Length; i++)
+            {
+                Cubemap cube = UnityEditor.AssetDatabase.LoadAssetAtPath<Cubemap>(UnityEditor.AssetDatabase.GUIDToAssetPath(guids[i]));
+                if (cube != null)
+                    found.Add(cube);
+            }
+            found.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+
+            bool same = environmentMaps != null && environmentMaps.Length == found.Count;
+            for (int i = 0; same && i < found.Count; i++)
+                same = environmentMaps[i] == found[i];
+
+            if (!same)
+            {
+                environmentMaps = found.ToArray();
+                UnityEditor.EditorUtility.SetDirty(this);
+            }
+        }
+
+        private void CreateSkyboxMaterialAsset()
+        {
+            if (this == null || skyboxMaterial != null)
+                return;
+
+            Material mat = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>(SkyboxMaterialPath);
+            if (mat == null)
+            {
+                Shader skyShader = Shader.Find("Skybox/Cubemap");
+                if (skyShader == null)
+                {
+                    Debug.LogWarning("[OceanEnvironment] Shader 'Skybox/Cubemap' not found; cannot create skybox material.");
+                    return;
+                }
+                mat = new Material(skyShader) { name = "OceanSkybox" };
+                UnityEditor.AssetDatabase.CreateAsset(mat, SkyboxMaterialPath);
+                UnityEditor.AssetDatabase.SaveAssets();
+            }
+
+            skyboxMaterial = mat;
+            UnityEditor.EditorUtility.SetDirty(this);
+            _environment.Invalidate();
+        }
+#endif
 
         private void OnValidate()
         {
@@ -216,6 +313,7 @@ namespace OceanFFT
 
             _solver.Evaluate(parameters, _simTime, ComputeFoamDecay(simDt));
             BindMaterialProperties();
+            _environment.Apply(parameters, EnvironmentMaps, skyboxMaterial != null ? skyboxMaterial : _fallbackSkybox, sunLight);
 
             _appliedParameters = parameters;
             _hasAppliedOnce = true;
@@ -324,6 +422,14 @@ namespace OceanFFT
                 _tileMesh = null;
             }
 
+            if (_fallbackSkybox != null)
+            {
+                if (RenderSettings.skybox == _fallbackSkybox)
+                    RenderSettings.skybox = null;
+                DestroyObjectSafe(_fallbackSkybox);
+                _fallbackSkybox = null;
+            }
+
             _hasAppliedOnce = false;
         }
 
@@ -344,6 +450,11 @@ namespace OceanFFT
             p.foamIntensity = Mathf.Clamp01(p.foamIntensity);
             p.foamThreshold = Mathf.Clamp(p.foamThreshold, 0f, 1.5f);
             p.foamLifetime = Mathf.Clamp(p.foamLifetime, 0f, 5f);
+            p.skyExposure = Mathf.Clamp(p.skyExposure, 0f, 4f);
+            p.skyRotationDeg = Mathf.Repeat(p.skyRotationDeg, 360f);
+            p.sunAzimuthDeg = Mathf.Repeat(p.sunAzimuthDeg, 360f);
+            p.sunElevationDeg = Mathf.Clamp(p.sunElevationDeg, -10f, 90f);
+            p.sunIntensity = Mathf.Clamp(p.sunIntensity, 0f, 8f);
             p.timeScale = Mathf.Clamp(p.timeScale, 0f, 3f);
             return p;
         }
