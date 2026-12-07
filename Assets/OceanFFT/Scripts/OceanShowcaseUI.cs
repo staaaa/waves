@@ -519,7 +519,7 @@ namespace OceanFFT
                 out _foamIntensitySlider, out _foamIntensityVal,
                 v => UpdateParameters((ref OceanParameters p) => p.foamIntensity = v));
 
-            CreateSliderRow(sec, "Próg piany (Jakobian)", 0f, 1.5f, false,
+            CreateSliderRow(sec, "Próg piany", 0f, 1.5f, false,
                 out _foamThresholdSlider, out _foamThresholdVal,
                 v => UpdateParameters((ref OceanParameters p) => p.foamThreshold = v));
 

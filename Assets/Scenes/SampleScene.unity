@@ -500,6 +500,8 @@ MonoBehaviour:
   environmentMaps:
   - {fileID: 8900000, guid: ddd2d84602391994cb8ce393eac6ce56, type: 3}
   - {fileID: 8900000, guid: da1e8fff252bb764294bec2f39c087a5, type: 3}
+  - {fileID: 8900000, guid: c48e02e0ae0c33147a4e81254b17333e, type: 3}
+  - {fileID: 8900000, guid: f206767cc6d7fd8479ff30f01a9ae15c, type: 3}
   skyboxMaterial: {fileID: 2100000, guid: 16d69b1c78863ff4ebd1f2345b92d0d8, type: 2}
   sunLight: {fileID: 410087040}
   parameters:

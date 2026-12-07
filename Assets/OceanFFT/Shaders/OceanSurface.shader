@@ -5,10 +5,10 @@ Shader "OceanFFT/OceanSurface"
         [NoScaleOffset] _DisplacementMap ("Displacement Map", 2D) = "black" {}
         [NoScaleOffset] _NormalMap ("Normal Map", 2D) = "bump" {}
 
-        _BaseColor ("Water Color (driven by OceanSimulation)", Color) = (0.305, 0.538, 0.726, 1)
-        _ScatterColor ("Secondary Color (driven by OceanSimulation)", Color) = (0.16, 0.64, 0.58, 1)
+        _BaseColor ("Water Color", Color) = (0.305, 0.538, 0.726, 1)
+        _ScatterColor ("Secondary Color", Color) = (0.16, 0.64, 0.58, 1)
         _TroughColor ("Trough Color", Color) = (0.012, 0.055, 0.11, 1)
-        _FoamColor ("Foam Color (driven by OceanSimulation)", Color) = (0.93, 0.96, 0.97, 1)
+        _FoamColor ("Foam Color", Color) = (0.93, 0.96, 0.97, 1)
         _FoamIntensity ("Foam Intensity", Range(0, 1)) = 0.85
         _FresnelStrength ("Fresnel Reflection Strength", Range(0, 1)) = 1
         _ScatterStrength ("Secondary Color Strength", Range(0, 2)) = 1
@@ -21,7 +21,7 @@ Shader "OceanFFT/OceanSurface"
         _PatchSize ("Patch Size L", Float) = 100
         _MeshResolution ("Mesh Resolution", Float) = 128
         _HeightVisRange ("Height Visualization Range", Float) = 4
-        _DebugMode ("Debug Mode (0:Shaded 1:Wire 2:Normals)", Int) = 0
+        _DebugMode ("Debug Mode", Int) = 0
     }
 
     SubShader
