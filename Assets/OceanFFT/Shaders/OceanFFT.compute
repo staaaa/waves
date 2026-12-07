@@ -21,8 +21,14 @@ float2 _WindDirection;
 float _Amplitude;
 float _SmallWaveSuppression;
 float _DirectionalPower;
+float _OppositeWaveFactor;
+float _GeometryCutoffLength;
 float _Choppiness;
 float _SimTime;
+float _FoamThreshold;
+float _FoamDecay;
+
+#define FOAM_SOFTNESS 0.3
 
 // Buffers / Textures
 RWTexture2D<float4> _InitialSpectrum; // xy: h0(k), z: omega(k), w: unused
@@ -37,7 +43,7 @@ RWTexture2D<float4> _Dst0;
 RWTexture2D<float2> _Dst1;
 
 RWTexture2D<float4> _DisplacementMap; // xyz: (Dx*lambda, h, Dz*lambda), w: 1
-RWTexture2D<float4> _NormalMap;       // xyz: normalize(-Sx, 1, -Sz), w: 1
+RWTexture2D<float4> _NormalMap;       // xyz: normalize(-Sx, 1, -Sz), w: foam (persists across frames)
 
 float2 CMul(float2 a, float2 b)
 {
@@ -96,7 +102,9 @@ void ComputeInitialSpectrum(uint3 id : SV_DispatchThreadID)
     float2 k = float2(n, m) * dk;
     float kLen = length(k);
 
-    if (kLen < 1e-5)
+    // Index 0 maps to n = -N/2 (Nyquist): its +k partner is not representable, so the
+    // packed Dx + i*Dz IFFT is not Hermitian there and leaks a checkerboard. Drop it.
+    if (kLen < 1e-5 || id.x == 0u || id.y == 0u)
     {
         _InitialSpectrum[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
@@ -108,8 +116,12 @@ void ComputeInitialSpectrum(uint3 id : SV_DispatchThreadID)
     float kLw2 = k2 * Lw * Lw;
 
     float2 kHat = k / kLen;
-    float kDotW = abs(dot(kHat, _WindDirection));
-    float directional = pow(max(kDotW, 1e-5), _DirectionalPower);
+    // Waves travelling against the wind get reduced energy; equal energy both ways
+    // produces standing waves whose peaks bob in place.
+    float kDotW = dot(kHat, _WindDirection);
+    float directional = pow(max(abs(kDotW), 1e-5), _DirectionalPower);
+    if (kDotW < 0.0)
+        directional *= _OppositeWaveFactor;
     float smallWaveDamp = exp(-k2 * _SmallWaveSuppression * _SmallWaveSuppression);
 
     // Phillips spectrum integrated over discrete mode area dk^2 so RMS wave height stays physically consistent across N and L
@@ -183,6 +195,11 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
     float2 k = float2(n, m) * dk;
     float kLen = length(k);
 
+    // Slopes (normal map) use the full spectrum; geometry uses a low-passed copy so
+    // waves shorter than the mesh can resolve do not alias into vertex spikes.
+    float geoMask = exp(-kLen * kLen * _GeometryCutoffLength * _GeometryCutoffLength);
+    float2 hGeo = hTilde * geoMask;
+
     // Pack Dx + i*Dz into one complex spectrum using linearity of IFFT
     float2 dPacked = float2(0.0, 0.0);
     if (kLen > 1e-5)
@@ -191,8 +208,8 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
         // Dx_tilde = -i * kNorm.x * hTilde, Dz_tilde = -i * kNorm.y * hTilde
         // Dx_tilde + i * Dz_tilde = (kNorm.y - i * kNorm.x) * hTilde
         dPacked = float2(
-            kNorm.y * hTilde.x + kNorm.x * hTilde.y,
-            kNorm.y * hTilde.y - kNorm.x * hTilde.x
+            kNorm.y * hGeo.x + kNorm.x * hGeo.y,
+            kNorm.y * hGeo.y - kNorm.x * hGeo.x
         );
     }
 
@@ -204,7 +221,7 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
          k.x * hTilde.x - k.y * hTilde.y
     );
 
-    _Dst0[id.xy] = float4(hTilde.x, hTilde.y, dPacked.x, dPacked.y);
+    _Dst0[id.xy] = float4(hGeo.x, hGeo.y, dPacked.x, dPacked.y);
     _Dst1[id.xy] = sPacked;
 }
 
@@ -254,6 +271,15 @@ void IFFTVertical(uint3 id : SV_DispatchThreadID)
     _Dst1[id.xy] = p1 + CMul(twiddle, q1);
 }
 
+// Final horizontal displacement (Dx, Dz) at a wrapped texel, with sign permutation and choppiness applied.
+float2 LoadHorizontalDisplacement(int2 p)
+{
+    int n = (int)_Resolution;
+    uint2 q = uint2((p + n) % n);
+    float signFlip = (((q.x + q.y) & 1u) != 0u) ? -1.0 : 1.0;
+    return -_Src0[q].zw * signFlip * _Choppiness;
+}
+
 [numthreads(8, 8, 1)]
 void FinalizeTextures(uint3 id : SV_DispatchThreadID)
 {
@@ -277,6 +303,24 @@ void FinalizeTextures(uint3 id : SV_DispatchThreadID)
     float sz = d1.y;
     float3 normal = normalize(float3(-sx, 1.0, -sz));
 
+    // Jacobian of the horizontal mapping x -> x + D(x). J < 1 where choppy displacement
+    // compresses the surface (pinched crests), J < 0 where it folds over: that is where foam forms.
+    int2 p = int2(id.xy);
+    float2 dL = LoadHorizontalDisplacement(p + int2(-1, 0));
+    float2 dR = LoadHorizontalDisplacement(p + int2( 1, 0));
+    float2 dD = LoadHorizontalDisplacement(p + int2( 0,-1));
+    float2 dU = LoadHorizontalDisplacement(p + int2( 0, 1));
+    float invTwoTexel = (float)_Resolution / (2.0 * max(_PatchSize, 0.001));
+    float dDx_dx = (dR.x - dL.x) * invTwoTexel;
+    float dDz_dz = (dU.y - dD.y) * invTwoTexel;
+    float dDx_dz = (dU.x - dD.x) * invTwoTexel;
+    float dDz_dx = (dR.y - dL.y) * invTwoTexel;
+    float jacobian = (1.0 + dDx_dx) * (1.0 + dDz_dz) - dDx_dz * dDz_dx;
+
+    float foamNew = saturate((_FoamThreshold - jacobian) / FOAM_SOFTNESS);
+    float foamPrev = _NormalMap[id.xy].w;
+    float foam = max(foamNew, foamPrev * _FoamDecay);
+
     _DisplacementMap[id.xy] = float4(dx, h, dz, 1.0);
-    _NormalMap[id.xy] = float4(normal, 1.0);
+    _NormalMap[id.xy] = float4(normal, foam);
 }

@@ -82,7 +82,7 @@ namespace OceanFFT
                 }
             }
 
-            if (keyboard != null)
+            if (keyboard != null && !OceanShowcaseUI.TextInputFocused)
             {
                 if (keyboard.rKey.wasPressedThisFrame)
                 {

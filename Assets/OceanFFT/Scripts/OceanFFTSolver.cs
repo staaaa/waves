@@ -19,8 +19,12 @@ namespace OceanFFT
         private static readonly int PropAmplitude = Shader.PropertyToID("_Amplitude");
         private static readonly int PropSmallWaveSuppression = Shader.PropertyToID("_SmallWaveSuppression");
         private static readonly int PropDirectionalPower = Shader.PropertyToID("_DirectionalPower");
+        private static readonly int PropOppositeWaveFactor = Shader.PropertyToID("_OppositeWaveFactor");
+        private static readonly int PropGeometryCutoffLength = Shader.PropertyToID("_GeometryCutoffLength");
         private static readonly int PropChoppiness = Shader.PropertyToID("_Choppiness");
         private static readonly int PropSimTime = Shader.PropertyToID("_SimTime");
+        private static readonly int PropFoamThreshold = Shader.PropertyToID("_FoamThreshold");
+        private static readonly int PropFoamDecay = Shader.PropertyToID("_FoamDecay");
 
         private static readonly int PropInitialSpectrum = Shader.PropertyToID("_InitialSpectrum");
         private static readonly int PropButterflyTex = Shader.PropertyToID("_ButterflyTex");
@@ -109,6 +113,7 @@ namespace OceanFFT
             _compute.SetFloat(PropAmplitude, Mathf.Max(parameters.amplitude, 0f));
             _compute.SetFloat(PropSmallWaveSuppression, Mathf.Max(parameters.smallWaveSuppression, 0.0001f));
             _compute.SetFloat(PropDirectionalPower, Mathf.Max(parameters.directionalPower, 0.1f));
+            _compute.SetFloat(PropOppositeWaveFactor, Mathf.Clamp01(parameters.oppositeWaveFactor));
 
             _compute.SetTexture(_kernelInitialSpectrum, PropInitialSpectrum, _initialSpectrum);
 
@@ -116,7 +121,8 @@ namespace OceanFFT
             _compute.Dispatch(_kernelInitialSpectrum, groups, groups, 1);
         }
 
-        public void Evaluate(in OceanParameters parameters, float simTime)
+        /// <param name="foamDecay">Multiplier applied to last frame's foam (0 = no persistence, 1 = never fades).</param>
+        public void Evaluate(in OceanParameters parameters, float simTime, float foamDecay)
         {
             int resolution = (int)parameters.fftResolution;
             EnsureTextures(resolution);
@@ -128,6 +134,13 @@ namespace OceanFFT
             _compute.SetFloat(PropPatchSize, Mathf.Max(parameters.patchSize, 0.1f));
             _compute.SetFloat(PropChoppiness, parameters.choppiness);
             _compute.SetFloat(PropSimTime, simTime);
+            _compute.SetFloat(PropFoamThreshold, parameters.foamThreshold);
+            _compute.SetFloat(PropFoamDecay, Mathf.Clamp01(foamDecay));
+
+            // Gaussian low-pass length for displacement: exp(-k^2 l^2) with l = c * spacing / PI,
+            // so at the mesh Nyquist wavenumber (PI / spacing) the mask is exp(-c^2).
+            float vertexSpacing = Mathf.Max(parameters.patchSize, 0.1f) / Mathf.Max(parameters.meshResolution, 1);
+            _compute.SetFloat(PropGeometryCutoffLength, Mathf.Max(parameters.geometryCutoff, 0f) * vertexSpacing / Mathf.PI);
 
             // 1. Evolve spectrum h_tilde(k, t) + pack Dx+iDz and Sx+iSz
             _compute.SetTexture(_kernelEvolveSpectrum, PropInitialSpectrumRO, _initialSpectrum);
@@ -196,6 +209,12 @@ namespace OceanFFT
                 wrapMode = wrap
             };
             rt.Create();
+
+            // Foam persists in NormalMap.w across frames, so start from a defined (zero) state.
+            RenderTexture prev = RenderTexture.active;
+            RenderTexture.active = rt;
+            GL.Clear(false, true, Color.clear);
+            RenderTexture.active = prev;
             return rt;
         }
 

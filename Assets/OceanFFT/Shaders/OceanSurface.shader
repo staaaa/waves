@@ -5,9 +5,13 @@ Shader "OceanFFT/OceanSurface"
         [NoScaleOffset] _DisplacementMap ("Displacement Map", 2D) = "black" {}
         [NoScaleOffset] _NormalMap ("Normal Map", 2D) = "bump" {}
 
-        _BaseColor ("Base Color", Color) = (0.055, 0.24, 0.39, 1)
+        _BaseColor ("Water Color", Color) = (0.305, 0.538, 0.726, 1)
+        _ScatterColor ("Secondary Color", Color) = (0.16, 0.64, 0.58, 1)
         _TroughColor ("Trough Color", Color) = (0.012, 0.055, 0.11, 1)
-        _CrestTint ("Crest Tint", Color) = (0.14, 0.44, 0.58, 1)
+        _FoamColor ("Foam Color", Color) = (0.93, 0.96, 0.97, 1)
+        _FoamIntensity ("Foam Intensity", Range(0, 1)) = 0.85
+        _FresnelStrength ("Fresnel Reflection Strength", Range(0, 1)) = 1
+        _ScatterStrength ("Secondary Color Strength", Range(0, 2)) = 1
         _WireColor ("Wireframe Line Color", Color) = (0.25, 0.90, 1.0, 1)
         _WireBgColor ("Wireframe Base Color", Color) = (0.025, 0.075, 0.14, 1)
 
@@ -17,7 +21,7 @@ Shader "OceanFFT/OceanSurface"
         _PatchSize ("Patch Size L", Float) = 100
         _MeshResolution ("Mesh Resolution", Float) = 128
         _HeightVisRange ("Height Visualization Range", Float) = 4
-        _DebugMode ("Debug Mode (0:Shaded 1:Wire 2:Normals)", Int) = 0
+        _DebugMode ("Debug Mode", Int) = 0
     }
 
     SubShader
@@ -40,8 +44,12 @@ Shader "OceanFFT/OceanSurface"
 
         CBUFFER_START(UnityPerMaterial)
             half4 _BaseColor;
+            half4 _ScatterColor;
             half4 _TroughColor;
-            half4 _CrestTint;
+            half4 _FoamColor;
+            half _FoamIntensity;
+            half _FresnelStrength;
+            half _ScatterStrength;
             half4 _WireColor;
             half4 _WireBgColor;
             half _Smoothness;
@@ -129,11 +137,54 @@ Shader "OceanFFT/OceanSurface"
                 return output;
             }
 
+            // HDRI environment set globally by OceanEnvironment.
+            // _OceanEnvParams: x = sky rotation (rad), y = exposure, z = 1 if _OceanEnvMap is valid.
+            TEXTURECUBE(_OceanEnvMap);
+            SAMPLER(sampler_OceanEnvMap);
+            float4 _OceanEnvParams;
+
+            half3 SampleOceanEnvironment(half3 reflectDir, half perceptualRoughness)
+            {
+                if (_OceanEnvParams.z < 0.5)
+                    return GlossyEnvironmentReflection(reflectDir, perceptualRoughness, 1.0h);
+
+                // Never reflect the empty lower hemisphere of a "puresky" HDRI.
+                float3 dir = normalize(float3(reflectDir.x, max(reflectDir.y, 0.02), reflectDir.z));
+
+                // Same rotation as Skybox/Cubemap's RotateAroundYInDegrees so reflections match the sky.
+                float s, c;
+                sincos(_OceanEnvParams.x, s, c);
+                dir = float3(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z);
+
+                half mip = PerceptualRoughnessToMipmapLevel(perceptualRoughness);
+                return SAMPLE_TEXTURECUBE_LOD(_OceanEnvMap, sampler_OceanEnvMap, dir, mip).rgb * _OceanEnvParams.y;
+            }
+
+            float Hash21(float2 p)
+            {
+                p = frac(p * float2(123.34, 456.21));
+                p += dot(p, p + 45.32);
+                return frac(p.x * p.y);
+            }
+
+            float ValueNoise(float2 p)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                float2 u = f * f * (3.0 - 2.0 * f);
+                float a = Hash21(i);
+                float b = Hash21(i + float2(1, 0));
+                float c = Hash21(i + float2(0, 1));
+                float d = Hash21(i + float2(1, 1));
+                return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+            }
+
             half4 frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(input);
 
-                float3 sampledNormal = SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, input.oceanUV).xyz;
+                float4 normalFoam = SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, input.oceanUV);
+                float3 sampledNormal = normalFoam.xyz;
                 half3 normalWS = normalize(half3(TransformObjectToWorldNormal(sampledNormal)));
                 half3 viewDirWS = half3(GetWorldSpaceNormalizeViewDir(input.positionWS));
 
@@ -151,14 +202,20 @@ Shader "OceanFFT/OceanSurface"
 
                 float hFactor = saturate(input.waveHeight / max(_HeightVisRange, 0.1) * 0.5 + 0.5);
                 half3 baseAlbedo = lerp(_TroughColor.rgb, _BaseColor.rgb, smoothstep(0.0, 0.65, hFactor));
-                baseAlbedo = lerp(baseAlbedo, _CrestTint.rgb, smoothstep(0.65, 1.0, hFactor) * 0.45h);
 
-                if (_DebugMode == 1)
+                // Second shade: light scattering through thin crests, strongest when looking toward the light.
+                half backLight = pow(saturate(dot(viewDirWS, -mainLight.direction) * 0.5h + 0.5h), 3.0h);
+                half scatterMask = smoothstep(0.45, 1.0, hFactor) * (0.55h + 0.9h * backLight);
+                baseAlbedo = lerp(baseAlbedo, _ScatterColor.rgb, saturate(scatterMask * _ScatterStrength));
+
+                bool wire = _DebugMode == 1;
+                if (wire)
                 {
                     baseAlbedo = _WireBgColor.rgb;
                 }
 
-                half3 ambient = baseAlbedo * SampleSH(normalWS);
+                half3 ambientLight = SampleSH(normalWS);
+                half3 ambient = baseAlbedo * ambientLight;
                 half3 diffuse = baseAlbedo * mainLight.color * (NdotL * shadowAtten);
 
                 half3 halfVec = SafeNormalize(mainLight.direction + viewDirWS);
@@ -166,7 +223,25 @@ Shader "OceanFFT/OceanSurface"
                 half specPower = exp2(10.0h * _Smoothness + 1.0h);
                 half3 specular = mainLight.color * (pow(NdotH, specPower) * _SpecularStrength * shadowAtten * NdotL);
 
-                half3 color = ambient + diffuse + specular;
+                // Schlick Fresnel (F0 = 0.02 for water) blending the water body toward the environment reflection.
+                half NdotV = saturate(dot(normalWS, viewDirWS));
+                half fresnel = 0.02h + 0.98h * pow(1.0h - NdotV, 5.0h);
+                fresnel *= wire ? 0.0h : _FresnelStrength;
+                half3 reflectDir = reflect(-viewDirWS, normalWS);
+                half3 reflection = SampleOceanEnvironment(reflectDir, 1.0h - _Smoothness);
+
+                half3 color = lerp(ambient + diffuse, reflection, fresnel) + specular;
+
+                // Foam: Jacobian mask from the compute pass, broken up with world-space noise.
+                if (!wire)
+                {
+                    float2 foamP = input.positionWS.xz;
+                    float noise = ValueNoise(foamP * 0.45) * 0.6 + ValueNoise(foamP * 1.7) * 0.4;
+                    float foamMask = normalFoam.w;
+                    float foam = smoothstep(noise * 0.55, noise * 0.55 + 0.35, foamMask) * _FoamIntensity;
+                    half3 foamLit = _FoamColor.rgb * (ambientLight + mainLight.color * (NdotL * 0.7h + 0.3h) * shadowAtten);
+                    color = lerp(color, foamLit, foam);
+                }
 
                 if (_DebugMode == 1)
                 {

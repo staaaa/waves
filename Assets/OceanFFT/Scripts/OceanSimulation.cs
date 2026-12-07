@@ -16,13 +16,25 @@ namespace OceanFFT
         private static readonly int PropMeshResolution = Shader.PropertyToID("_MeshResolution");
         private static readonly int PropDebugMode = Shader.PropertyToID("_DebugMode");
         private static readonly int PropHeightVisRange = Shader.PropertyToID("_HeightVisRange");
+        private static readonly int PropBaseColor = Shader.PropertyToID("_BaseColor");
+        private static readonly int PropScatterColor = Shader.PropertyToID("_ScatterColor");
+        private static readonly int PropFoamColor = Shader.PropertyToID("_FoamColor");
+        private static readonly int PropFoamIntensity = Shader.PropertyToID("_FoamIntensity");
 
         [Header("Assets")]
         [SerializeField] private ComputeShader fftComputeShader;
         [SerializeField] private Material oceanMaterial;
 
+        [Header("Environment")]
+        [SerializeField] private Cubemap[] environmentMaps = new Cubemap[0];
+        [SerializeField] private Material skyboxMaterial;
+        [SerializeField] private Light sunLight;
+
         [Header("Simulation Parameters")]
         [SerializeField] private OceanParameters parameters = OceanParameters.Default;
+
+        [Tooltip("Preset stored as 'defaultPreset' in config files. Does not change the current waves by itself.")]
+        [SerializeField] private OceanPresetType defaultPreset = OceanPresetType.Moderate;
 
         private readonly List<GameObject> _tileObjects = new List<GameObject>();
         private OceanFFTSolver _solver;
@@ -33,6 +45,13 @@ namespace OceanFFT
         private bool _meshDirty = true;
         private bool _loggedMissingAssets;
         private float _simTime;
+        private readonly OceanEnvironment _environment = new OceanEnvironment();
+        private Material _fallbackSkybox;
+
+        public const string HdriFolder = "Assets/OceanFFT/HDRIs";
+        public const string SkyboxMaterialPath = "Assets/OceanFFT/Materials/OceanSkybox.mat";
+
+        public IReadOnlyList<Cubemap> EnvironmentMaps => environmentMaps ?? new Cubemap[0];
 
         public OceanParameters Parameters => parameters;
         public int VerticesPerTile => (parameters.meshResolution + 1) * (parameters.meshResolution + 1);
@@ -75,9 +94,53 @@ namespace OceanFFT
             _simTime = 0f;
         }
 
+        public OceanPresetType DefaultPreset
+        {
+            get => defaultPreset;
+            set => defaultPreset = value;
+        }
+
+        /// <summary>Loads a config file (name inside OceanConfigs/) and applies it. Never throws.</summary>
+        public bool LoadConfig(string fileName, out string message)
+        {
+            if (!OceanConfig.TryLoad(fileName, out OceanPresetType preset, out OceanParameters loaded, out message))
+                return false;
+
+            defaultPreset = preset;
+            SetParameters(loaded);
+            return true;
+        }
+
+        /// <summary>Saves current parameters plus defaultPreset. Never throws.</summary>
+        public bool SaveConfig(string fileName, out string message)
+        {
+            return OceanConfig.TrySave(fileName, defaultPreset, parameters, out message);
+        }
+
+        private void Awake()
+        {
+            // Play mode only: do not clobber inspector values in edit mode.
+            if (!Application.isPlaying)
+                return;
+
+            if (OceanConfig.Exists(OceanConfig.DefaultFileName))
+            {
+                if (LoadConfig(OceanConfig.DefaultFileName, out string msg))
+                    Debug.Log($"[OceanConfig] {msg}");
+                else
+                    Debug.LogWarning($"[OceanConfig] {msg}");
+            }
+            else
+            {
+                defaultPreset = OceanConfig.FallbackPreset;
+                ApplyPreset(OceanConfig.FallbackPreset);
+            }
+        }
+
         private void OnEnable()
         {
             ResolveMissingAssets();
+            _environment.Invalidate();
             parameters = ClampParameters(parameters);
             _hasAppliedOnce = false;
             _spectrumDirty = true;
@@ -97,7 +160,25 @@ namespace OceanFFT
                 fftComputeShader = UnityEditor.AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/OceanFFT/Shaders/OceanFFT.compute");
             if (oceanMaterial == null)
                 oceanMaterial = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>("Assets/OceanFFT/Materials/OceanSurface.mat");
+
+            RefreshEnvironmentMapsFromFolder();
+
+            if (skyboxMaterial == null)
+            {
+                skyboxMaterial = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>(SkyboxMaterialPath);
+                if (skyboxMaterial == null)
+                    UnityEditor.EditorApplication.delayCall += CreateSkyboxMaterialAsset;
+            }
 #endif
+            if (skyboxMaterial == null && _fallbackSkybox == null)
+            {
+                Shader skyShader = Shader.Find("Skybox/Cubemap");
+                if (skyShader != null)
+                    _fallbackSkybox = new Material(skyShader) { name = "OceanSkybox (runtime)", hideFlags = HideFlags.DontSave };
+            }
+
+            if (sunLight == null)
+                sunLight = FindSunLight();
             if (oceanMaterial == null)
             {
                 Shader s = Shader.Find("OceanFFT/OceanSurface");
@@ -105,6 +186,72 @@ namespace OceanFFT
                     oceanMaterial = new Material(s);
             }
         }
+
+        private static Light FindSunLight()
+        {
+            if (RenderSettings.sun != null)
+                return RenderSettings.sun;
+
+            Light[] lights = FindObjectsByType<Light>(FindObjectsSortMode.None);
+            for (int i = 0; i < lights.Length; i++)
+            {
+                if (lights[i].type == LightType.Directional)
+                    return lights[i];
+            }
+            return null;
+        }
+
+#if UNITY_EDITOR
+        private void RefreshEnvironmentMapsFromFolder()
+        {
+            if (!UnityEditor.AssetDatabase.IsValidFolder(HdriFolder))
+                return;
+
+            string[] guids = UnityEditor.AssetDatabase.FindAssets("t:Cubemap", new[] { HdriFolder });
+            List<Cubemap> found = new List<Cubemap>(guids.Length);
+            for (int i = 0; i < guids.Length; i++)
+            {
+                Cubemap cube = UnityEditor.AssetDatabase.LoadAssetAtPath<Cubemap>(UnityEditor.AssetDatabase.GUIDToAssetPath(guids[i]));
+                if (cube != null)
+                    found.Add(cube);
+            }
+            found.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+
+            bool same = environmentMaps != null && environmentMaps.Length == found.Count;
+            for (int i = 0; same && i < found.Count; i++)
+                same = environmentMaps[i] == found[i];
+
+            if (!same)
+            {
+                environmentMaps = found.ToArray();
+                UnityEditor.EditorUtility.SetDirty(this);
+            }
+        }
+
+        private void CreateSkyboxMaterialAsset()
+        {
+            if (this == null || skyboxMaterial != null)
+                return;
+
+            Material mat = UnityEditor.AssetDatabase.LoadAssetAtPath<Material>(SkyboxMaterialPath);
+            if (mat == null)
+            {
+                Shader skyShader = Shader.Find("Skybox/Cubemap");
+                if (skyShader == null)
+                {
+                    Debug.LogWarning("[OceanEnvironment] Shader 'Skybox/Cubemap' not found; cannot create skybox material.");
+                    return;
+                }
+                mat = new Material(skyShader) { name = "OceanSkybox" };
+                UnityEditor.AssetDatabase.CreateAsset(mat, SkyboxMaterialPath);
+                UnityEditor.AssetDatabase.SaveAssets();
+            }
+
+            skyboxMaterial = mat;
+            UnityEditor.EditorUtility.SetDirty(this);
+            _environment.Invalidate();
+        }
+#endif
 
         private void OnValidate()
         {
@@ -116,10 +263,10 @@ namespace OceanFFT
         private void Update()
         {
             float dt = Application.isPlaying ? Time.deltaTime : 0f;
-            if (!parameters.paused)
-                _simTime += dt * parameters.timeScale;
+            float simDt = parameters.paused ? 0f : dt * parameters.timeScale;
+            _simTime += simDt;
 
-            InitializeAndStep(dt);
+            InitializeAndStep(simDt);
         }
 
         private void OnDisable()
@@ -132,7 +279,7 @@ namespace OceanFFT
             CleanupResources();
         }
 
-        private void InitializeAndStep(float _)
+        private void InitializeAndStep(float simDt)
         {
             if (fftComputeShader == null || oceanMaterial == null)
             {
@@ -164,11 +311,22 @@ namespace OceanFFT
                 OceanMeshGenerator.UpdateMeshBounds(_tileMesh, parameters.patchSize, maxH, maxH * parameters.choppiness);
             }
 
-            _solver.Evaluate(parameters, _simTime);
+            _solver.Evaluate(parameters, _simTime, ComputeFoamDecay(simDt));
             BindMaterialProperties();
+            _environment.Apply(parameters, EnvironmentMaps, skyboxMaterial != null ? skyboxMaterial : _fallbackSkybox, sunLight);
 
             _appliedParameters = parameters;
             _hasAppliedOnce = true;
+        }
+
+        private float ComputeFoamDecay(float simDt)
+        {
+            // Outside play mode nothing advances, so keep foam instantaneous (no stale trails after edits).
+            if (!Application.isPlaying || parameters.foamLifetime <= 0f)
+                return 0f;
+            if (parameters.paused)
+                return 1f;
+            return Mathf.Exp(-simDt / parameters.foamLifetime);
         }
 
         private void RebuildMeshAndTiles()
@@ -225,6 +383,10 @@ namespace OceanFFT
             oceanMaterial.SetFloat(PropMeshResolution, parameters.meshResolution);
             oceanMaterial.SetInt(PropDebugMode, (int)parameters.debugViewMode);
             oceanMaterial.SetFloat(PropHeightVisRange, Mathf.Max(parameters.EstimateMaxWaveHeight() * 0.65f, 1f));
+            oceanMaterial.SetColor(PropBaseColor, parameters.waterColor);
+            oceanMaterial.SetColor(PropScatterColor, parameters.secondaryColor);
+            oceanMaterial.SetColor(PropFoamColor, parameters.foamColor);
+            oceanMaterial.SetFloat(PropFoamIntensity, parameters.foamIntensity);
         }
 
         private void ClearTileObjects()
@@ -260,6 +422,14 @@ namespace OceanFFT
                 _tileMesh = null;
             }
 
+            if (_fallbackSkybox != null)
+            {
+                if (RenderSettings.skybox == _fallbackSkybox)
+                    RenderSettings.skybox = null;
+                DestroyObjectSafe(_fallbackSkybox);
+                _fallbackSkybox = null;
+            }
+
             _hasAppliedOnce = false;
         }
 
@@ -270,11 +440,21 @@ namespace OceanFFT
             p.amplitude = Mathf.Clamp(p.amplitude, 0.0005f, 0.04f);
             p.smallWaveSuppression = Mathf.Clamp(p.smallWaveSuppression, 0.01f, 2f);
             p.directionalPower = Mathf.Clamp(p.directionalPower, 1f, 8f);
+            p.oppositeWaveFactor = Mathf.Clamp01(p.oppositeWaveFactor);
+            p.geometryCutoff = Mathf.Clamp(p.geometryCutoff, 0f, 4f);
             p.choppiness = Mathf.Clamp(p.choppiness, 0f, 2.5f);
             p.patchSize = Mathf.Clamp(p.patchSize, 20f, 300f);
             p.meshResolution = Mathf.Clamp(p.meshResolution, 32, 256);
-            p.tileCountX = Mathf.Clamp(p.tileCountX, 1, 5);
-            p.tileCountZ = Mathf.Clamp(p.tileCountZ, 1, 5);
+            p.tileCountX = Mathf.Clamp(p.tileCountX, 1, 20);
+            p.tileCountZ = Mathf.Clamp(p.tileCountZ, 1, 20);
+            p.foamIntensity = Mathf.Clamp01(p.foamIntensity);
+            p.foamThreshold = Mathf.Clamp(p.foamThreshold, 0f, 1.5f);
+            p.foamLifetime = Mathf.Clamp(p.foamLifetime, 0f, 5f);
+            p.skyExposure = Mathf.Clamp(p.skyExposure, 0f, 4f);
+            p.skyRotationDeg = Mathf.Repeat(p.skyRotationDeg, 360f);
+            p.sunAzimuthDeg = Mathf.Repeat(p.sunAzimuthDeg, 360f);
+            p.sunElevationDeg = Mathf.Clamp(p.sunElevationDeg, -10f, 90f);
+            p.sunIntensity = Mathf.Clamp(p.sunIntensity, 0f, 8f);
             p.timeScale = Mathf.Clamp(p.timeScale, 0f, 3f);
             return p;
         }

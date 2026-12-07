@@ -51,6 +51,10 @@ namespace OceanFFT
         private Text _smallWaveVal;
         private Slider _directionalSlider;
         private Text _directionalVal;
+        private Slider _oppositeWaveSlider;
+        private Text _oppositeWaveVal;
+        private Slider _geoCutoffSlider;
+        private Text _geoCutoffVal;
 
         private Slider _choppinessSlider;
         private Text _choppinessVal;
@@ -60,6 +64,47 @@ namespace OceanFFT
         private Text _meshResVal;
         private Slider _timeScaleSlider;
         private Text _timeScaleVal;
+
+        private ColorPickerWidget _waterColorPicker;
+        private ColorPickerWidget _secondaryColorPicker;
+        private ColorPickerWidget _foamColorPicker;
+        private Text _hdriNameText;
+        private Slider _skyExposureSlider;
+        private Text _skyExposureVal;
+        private Slider _skyRotationSlider;
+        private Text _skyRotationVal;
+        private Slider _sunAzimuthSlider;
+        private Text _sunAzimuthVal;
+        private Slider _sunElevationSlider;
+        private Text _sunElevationVal;
+        private Slider _sunIntensitySlider;
+        private Text _sunIntensityVal;
+        private ColorPickerWidget _sunColorPicker;
+        private Text _sunFollowsSkyText;
+        private Slider _foamIntensitySlider;
+        private Text _foamIntensityVal;
+        private Slider _foamThresholdSlider;
+        private Text _foamThresholdVal;
+        private Slider _foamLifetimeSlider;
+        private Text _foamLifetimeVal;
+
+        private sealed class ColorPickerWidget
+        {
+            public Image Swatch;
+            public Text HexLabel;
+            public Slider Hue;
+            public Slider Saturation;
+            public Slider Value;
+        }
+
+        private InputField _configNameInput;
+        private Text _configStatusText;
+        private readonly Dictionary<OceanPresetType, Image> _defaultPresetButtons = new Dictionary<OceanPresetType, Image>();
+        private static OceanShowcaseUI s_instance;
+
+        /// <summary>True while the config file name field is being edited (blocks hotkeys and camera keys).</summary>
+        public static bool TextInputFocused =>
+            s_instance != null && s_instance._configNameInput != null && s_instance._configNameInput.isFocused;
 
         private readonly Dictionary<OceanFFTResolution, Image> _fftButtons = new Dictionary<OceanFFTResolution, Image>();
         private readonly Dictionary<int, Image> _tileButtons = new Dictionary<int, Image>();
@@ -76,6 +121,7 @@ namespace OceanFFT
             if (cameraController == null)
                 cameraController = FindFirstObjectByType<OceanCameraController>();
 
+            s_instance = this;
             EnsureInputSystemEventSystem();
             LoadFont();
             BuildUI();
@@ -83,12 +129,23 @@ namespace OceanFFT
             Debug.Log($"[OceanShowcaseUI] UI initialized (oceanSimulation={(oceanSimulation != null ? oceanSimulation.name : "NULL")}).");
         }
 
+        private void Start()
+        {
+            // OceanSimulation.Awake may load the default config after this Awake ran; Start runs after all Awakes.
+            if (Application.isPlaying && _canvasGo != null)
+            {
+                SyncUIFromParameters();
+                UpdateTelemetry();
+            }
+        }
+
         private void Update()
         {
             if (!Application.isPlaying)
                 return;
 
-            if (Keyboard.current != null && Keyboard.current.hKey.wasPressedThisFrame)
+            bool typing = _configNameInput != null && _configNameInput.isFocused;
+            if (!typing && Keyboard.current != null && Keyboard.current.hKey.wasPressedThisFrame)
                 ToggleCollapse();
 
             _fpsFrames++;
@@ -104,6 +161,9 @@ namespace OceanFFT
 
         private void OnDestroy()
         {
+            if (s_instance == this)
+                s_instance = null;
+
             if (_canvasGo != null)
                 Destroy(_canvasGo);
         }
@@ -219,7 +279,114 @@ namespace OceanFFT
             BuildPresetsAndViewSection(content.transform);
             BuildWindSection(content.transform);
             BuildGeometrySection(content.transform);
+            BuildColorAndFoamSection(content.transform);
+            BuildSkySection(content.transform);
             BuildTimeAndControlsSection(content.transform);
+            BuildConfigSection(content.transform);
+        }
+
+        private void BuildConfigSection(Transform parent)
+        {
+            Transform sec = CreateSection("Konfiguracja", parent);
+
+            CreateText("CfgNameLbl", sec, "Nazwa pliku (bez .json)", 12, FontStyle.Bold, TextMutedColor, TextAnchor.MiddleLeft).gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
+
+            // Input field: background Image + Text child + placeholder child.
+            GameObject inputGo = CreatePanel("CfgNameInput", sec, SliderTrackColor);
+            LayoutElement inputLe = inputGo.AddComponent<LayoutElement>();
+            inputLe.preferredHeight = 26f;
+
+            Text inputText = CreateText("Text", inputGo.transform, string.Empty, 12, FontStyle.Normal, TextPrimaryColor, TextAnchor.MiddleLeft);
+            inputText.supportRichText = false;
+            RectTransform inputTextRect = inputText.GetComponent<RectTransform>();
+            inputTextRect.anchorMin = Vector2.zero;
+            inputTextRect.anchorMax = Vector2.one;
+            inputTextRect.offsetMin = new Vector2(8f, 2f);
+            inputTextRect.offsetMax = new Vector2(-8f, -2f);
+
+            Text placeholder = CreateText("Placeholder", inputGo.transform, OceanConfig.DefaultUserFileBaseName, 12, FontStyle.Italic, TextMutedColor, TextAnchor.MiddleLeft);
+            RectTransform phRect = placeholder.GetComponent<RectTransform>();
+            phRect.anchorMin = Vector2.zero;
+            phRect.anchorMax = Vector2.one;
+            phRect.offsetMin = new Vector2(8f, 2f);
+            phRect.offsetMax = new Vector2(-8f, -2f);
+
+            _configNameInput = inputGo.AddComponent<InputField>();
+            _configNameInput.targetGraphic = inputGo.GetComponent<Image>();
+            _configNameInput.textComponent = inputText;
+            _configNameInput.placeholder = placeholder;
+            _configNameInput.lineType = InputField.LineType.SingleLine;
+            _configNameInput.characterLimit = 48;
+            _configNameInput.text = OceanConfig.DefaultUserFileBaseName;
+
+            GameObject btnRow = CreateHorizontalRow("CfgBtnRow", sec, 28f, 6f);
+            CreateButton("CfgSaveBtn", btnRow.transform, "Zapisz", ButtonBgColor, 0f, 28f, SaveConfigFromUI, flexibleWidth: true);
+            CreateButton("CfgLoadBtn", btnRow.transform, "Wczytaj", ButtonBgColor, 0f, 28f, LoadConfigFromUI, flexibleWidth: true);
+
+            CreateText("CfgDefPresetLbl", sec, "Domyślny preset (zapisywany w pliku)", 12, FontStyle.Bold, TextMutedColor, TextAnchor.MiddleLeft).gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
+            GameObject defRow = CreateHorizontalRow("CfgDefPresetRow", sec, 26f, 6f);
+            AddDefaultPresetButton(defRow.transform, "Spokojna", OceanPresetType.Calm);
+            AddDefaultPresetButton(defRow.transform, "Wiatr", OceanPresetType.Moderate);
+            AddDefaultPresetButton(defRow.transform, "Sztorm", OceanPresetType.Storm);
+
+            _configStatusText = CreateText("CfgStatus", sec, string.Empty, 11, FontStyle.Normal, TextPrimaryColor, TextAnchor.UpperLeft);
+            _configStatusText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _configStatusText.verticalOverflow = VerticalWrapMode.Overflow;
+            _configStatusText.gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
+
+            Text pathText = CreateText("CfgPath", sec, "Katalog: " + OceanConfig.DirectoryPath + "\nDomyślny plik startowy: " + OceanConfig.DefaultFileName, 10, FontStyle.Normal, TextMutedColor, TextAnchor.UpperLeft);
+            pathText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            pathText.verticalOverflow = VerticalWrapMode.Overflow;
+            pathText.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
+        }
+
+        private void AddDefaultPresetButton(Transform parent, string label, OceanPresetType preset)
+        {
+            Button btn = CreateButton($"DefPreset_{preset}", parent, label, ButtonBgColor, 0f, 26f, () =>
+            {
+                if (oceanSimulation == null)
+                    return;
+                oceanSimulation.DefaultPreset = preset;
+                SyncUIFromParameters();
+            }, flexibleWidth: true);
+            _defaultPresetButtons[preset] = btn.GetComponent<Image>();
+        }
+
+        private void SetConfigStatus(string message)
+        {
+            if (_configStatusText != null)
+                _configStatusText.text = message;
+        }
+
+        private string CurrentConfigFileName()
+        {
+            string fileName = OceanConfig.ToFileName(_configNameInput != null ? _configNameInput.text : null);
+            if (_configNameInput != null)
+                _configNameInput.SetTextWithoutNotify(fileName.Substring(0, fileName.Length - OceanConfig.FileExtension.Length));
+            return fileName;
+        }
+
+        private void SaveConfigFromUI()
+        {
+            if (oceanSimulation == null)
+                return;
+
+            oceanSimulation.SaveConfig(CurrentConfigFileName(), out string message);
+            SetConfigStatus(message);
+        }
+
+        private void LoadConfigFromUI()
+        {
+            if (oceanSimulation == null)
+                return;
+
+            bool ok = oceanSimulation.LoadConfig(CurrentConfigFileName(), out string message);
+            SetConfigStatus(message);
+            if (ok)
+            {
+                SyncUIFromParameters();
+                UpdateTelemetry();
+            }
         }
 
         private void BuildHeader(Transform parent)
@@ -235,6 +402,7 @@ namespace OceanFFT
 
             LayoutElement headerLe = header.AddComponent<LayoutElement>();
             headerLe.preferredHeight = 66f;
+            headerLe.flexibleHeight = 0f;
 
             // Top row: title + collapse button
             GameObject topRow = CreateHorizontalRow("TitleRow", header.transform, 28f, 6f);
@@ -293,6 +461,10 @@ namespace OceanFFT
             CreateSliderRow(sec, "Kierunkowość fali", 1f, 8f, false,
                 out _directionalSlider, out _directionalVal,
                 v => UpdateParameters((ref OceanParameters p) => p.directionalPower = v));
+
+            CreateSliderRow(sec, "Fale pod wiatr", 0f, 1f, false,
+                out _oppositeWaveSlider, out _oppositeWaveVal,
+                v => UpdateParameters((ref OceanParameters p) => p.oppositeWaveFactor = v));
         }
 
         private void BuildGeometrySection(Transform parent)
@@ -306,6 +478,10 @@ namespace OceanFFT
             CreateSliderRow(sec, "Rozmiar patcha L", 20f, 300f, false,
                 out _patchSizeSlider, out _patchSizeVal,
                 v => UpdateParameters((ref OceanParameters p) => p.patchSize = v));
+
+            CreateSliderRow(sec, "Filtr geometrii", 0f, 4f, false,
+                out _geoCutoffSlider, out _geoCutoffVal,
+                v => UpdateParameters((ref OceanParameters p) => p.geometryCutoff = v));
 
             CreateText("FftResLbl", sec, "Rozdzielczość FFT (N)", 12, FontStyle.Bold, TextMutedColor, TextAnchor.MiddleLeft).gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
             GameObject fftRow = CreateHorizontalRow("FftRow", sec, 26f, 4f);
@@ -323,6 +499,172 @@ namespace OceanFFT
             AddTileButton(tileRow.transform, "1×1", 1);
             AddTileButton(tileRow.transform, "3×3", 3);
             AddTileButton(tileRow.transform, "5×5", 5);
+            AddTileButton(tileRow.transform, "10×10", 10);
+            AddTileButton(tileRow.transform, "20×20", 20);
+        }
+
+        private void BuildColorAndFoamSection(Transform parent)
+        {
+            Transform sec = CreateSection("Kolory i piana", parent);
+
+            _waterColorPicker = CreateColorPicker(sec, "Kolor wody",
+                c => UpdateParameters((ref OceanParameters p) => p.waterColor = c));
+
+            _secondaryColorPicker = CreateColorPicker(sec, "Drugi odcień",
+                c => UpdateParameters((ref OceanParameters p) => p.secondaryColor = c));
+
+            _foamColorPicker = CreateColorPicker(sec, "Kolor piany",
+                c => UpdateParameters((ref OceanParameters p) => p.foamColor = c));
+
+            CreateSliderRow(sec, "Intensywność piany", 0f, 1f, false,
+                out _foamIntensitySlider, out _foamIntensityVal,
+                v => UpdateParameters((ref OceanParameters p) => p.foamIntensity = v));
+
+            CreateSliderRow(sec, "Próg piany", 0f, 1.5f, false,
+                out _foamThresholdSlider, out _foamThresholdVal,
+                v => UpdateParameters((ref OceanParameters p) => p.foamThreshold = v));
+
+            CreateSliderRow(sec, "Czas zaniku piany", 0f, 5f, false,
+                out _foamLifetimeSlider, out _foamLifetimeVal,
+                v => UpdateParameters((ref OceanParameters p) => p.foamLifetime = v));
+        }
+
+        private void BuildSkySection(Transform parent)
+        {
+            Transform sec = CreateSection("Niebo i słońce", parent);
+
+            CreateText("HdriLbl", sec, "HDRI", 12, FontStyle.Bold, TextMutedColor, TextAnchor.MiddleLeft).gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
+            GameObject hdriRow = CreateHorizontalRow("HdriRow", sec, 26f, 6f);
+            CreateButton("HdriPrev", hdriRow.transform, "<", ButtonBgColor, 28f, 26f, () => CycleEnvironment(-1));
+            _hdriNameText = CreateText("HdriName", hdriRow.transform, "-", 11, FontStyle.Normal, TextPrimaryColor, TextAnchor.MiddleCenter);
+            _hdriNameText.horizontalOverflow = HorizontalWrapMode.Wrap;
+            _hdriNameText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+            CreateButton("HdriNext", hdriRow.transform, ">", ButtonBgColor, 28f, 26f, () => CycleEnvironment(1));
+
+            CreateSliderRow(sec, "Ekspozycja nieba", 0f, 4f, false,
+                out _skyExposureSlider, out _skyExposureVal,
+                v => UpdateParameters((ref OceanParameters p) => p.skyExposure = v));
+
+            CreateSliderRow(sec, "Obrót nieba", 0f, 360f, false,
+                out _skyRotationSlider, out _skyRotationVal,
+                v => UpdateParameters((ref OceanParameters p) => p.skyRotationDeg = v));
+
+            CreateSliderRow(sec, "Azymut słońca", 0f, 360f, false,
+                out _sunAzimuthSlider, out _sunAzimuthVal,
+                v => UpdateParameters((ref OceanParameters p) => p.sunAzimuthDeg = v));
+
+            CreateSliderRow(sec, "Wysokość słońca", -10f, 90f, false,
+                out _sunElevationSlider, out _sunElevationVal,
+                v => UpdateParameters((ref OceanParameters p) => p.sunElevationDeg = v));
+
+            CreateSliderRow(sec, "Natężenie słońca", 0f, 8f, false,
+                out _sunIntensitySlider, out _sunIntensityVal,
+                v => UpdateParameters((ref OceanParameters p) => p.sunIntensity = v));
+
+            _sunColorPicker = CreateColorPicker(sec, "Kolor słońca",
+                c => UpdateParameters((ref OceanParameters p) => p.sunColor = c));
+
+            Button followBtn = CreateButton("SunFollowsSky", sec, "Słońce obraca się z niebem", ButtonBgColor, 0f, 26f,
+                () => UpdateParameters((ref OceanParameters p) => p.sunFollowsSky = !p.sunFollowsSky));
+            _sunFollowsSkyText = followBtn.GetComponentInChildren<Text>();
+        }
+
+        private void CycleEnvironment(int step)
+        {
+            if (oceanSimulation == null)
+                return;
+
+            IReadOnlyList<Cubemap> maps = oceanSimulation.EnvironmentMaps;
+            if (maps.Count == 0)
+                return;
+
+            string current = oceanSimulation.Parameters.environmentName;
+            int index = -1;
+            for (int i = 0; i < maps.Count; i++)
+            {
+                if (maps[i] != null && maps[i].name == current)
+                {
+                    index = i;
+                    break;
+                }
+            }
+
+            int next = index < 0 ? 0 : ((index + step) % maps.Count + maps.Count) % maps.Count;
+            if (maps[next] != null)
+            {
+                string name = maps[next].name;
+                UpdateParameters((ref OceanParameters p) => p.environmentName = name);
+            }
+        }
+
+        private ColorPickerWidget CreateColorPicker(Transform parent, string label, Action<Color> onChanged)
+        {
+            ColorPickerWidget w = new ColorPickerWidget();
+
+            GameObject container = new GameObject($"Color_{label}");
+            container.transform.SetParent(parent, false);
+            VerticalLayoutGroup vlg = container.AddComponent<VerticalLayoutGroup>();
+            vlg.spacing = 2f;
+            vlg.childControlWidth = true;
+            vlg.childControlHeight = true;
+            vlg.childForceExpandWidth = true;
+            vlg.childForceExpandHeight = false;
+
+            GameObject header = CreateHorizontalRow("Header", container.transform, 18f, 6f);
+            Text nameText = CreateText("Name", header.transform, label, 12, FontStyle.Normal, TextPrimaryColor, TextAnchor.MiddleLeft);
+            LayoutElement nameLe = nameText.gameObject.AddComponent<LayoutElement>();
+            nameLe.flexibleWidth = 1f;
+
+            w.HexLabel = CreateText("Hex", header.transform, "#000000", 12, FontStyle.Bold, TextPrimaryColor, TextAnchor.MiddleRight);
+            w.HexLabel.gameObject.AddComponent<LayoutElement>().preferredWidth = 64f;
+
+            GameObject swatchGo = CreatePanel("Swatch", header.transform, Color.black);
+            LayoutElement swLe = swatchGo.AddComponent<LayoutElement>();
+            swLe.preferredWidth = 36f;
+            w.Swatch = swatchGo.GetComponent<Image>();
+            w.Swatch.raycastTarget = false;
+
+            void Emit(float _)
+            {
+                Color c = Color.HSVToRGB(w.Hue.value, w.Saturation.value, w.Value.value);
+                c.a = 1f;
+                w.Swatch.color = c;
+                w.HexLabel.text = "#" + ColorUtility.ToHtmlStringRGB(c);
+                if (!_suppressCallbacks)
+                    onChanged?.Invoke(c);
+            }
+
+            w.Hue = CreateCompactSlider(container.transform, "H", Emit);
+            w.Saturation = CreateCompactSlider(container.transform, "S", Emit);
+            w.Value = CreateCompactSlider(container.transform, "V", Emit);
+            return w;
+        }
+
+        private Slider CreateCompactSlider(Transform parent, string label, Action<float> onChanged)
+        {
+            GameObject row = CreateHorizontalRow($"Row_{label}", parent, 18f, 6f);
+            Text txt = CreateText("Label", row.transform, label, 11, FontStyle.Bold, TextMutedColor, TextAnchor.MiddleLeft);
+            txt.gameObject.AddComponent<LayoutElement>().preferredWidth = 14f;
+
+            Slider slider = CreateSlider(row.transform, 0f, 1f, false);
+            slider.GetComponent<LayoutElement>().flexibleWidth = 1f;
+            slider.onValueChanged.AddListener(v => onChanged?.Invoke(v));
+            return slider;
+        }
+
+        private static void SyncColorPicker(ColorPickerWidget w, Color c)
+        {
+            if (w == null)
+                return;
+
+            Color.RGBToHSV(c, out float h, out float s, out float v);
+            // Keep the current hue when the color is achromatic so the hue slider does not jump to 0.
+            if (s > 0.0001f && v > 0.0001f)
+                w.Hue.SetValueWithoutNotify(h);
+            w.Saturation.SetValueWithoutNotify(s);
+            w.Value.SetValueWithoutNotify(v);
+            w.Swatch.color = new Color(c.r, c.g, c.b, 1f);
+            w.HexLabel.text = "#" + ColorUtility.ToHtmlStringRGB(c);
         }
 
         private void BuildTimeAndControlsSection(Transform parent)
@@ -451,6 +793,12 @@ namespace OceanFFT
             _directionalSlider.SetValueWithoutNotify(p.directionalPower);
             _directionalVal.text = $"{p.directionalPower:F1}";
 
+            _oppositeWaveSlider.SetValueWithoutNotify(p.oppositeWaveFactor);
+            _oppositeWaveVal.text = $"{p.oppositeWaveFactor:F2}";
+
+            _geoCutoffSlider.SetValueWithoutNotify(p.geometryCutoff);
+            _geoCutoffVal.text = p.geometryCutoff <= 0f ? "off" : $"{p.geometryCutoff:F2}";
+
             _choppinessSlider.SetValueWithoutNotify(p.choppiness);
             _choppinessVal.text = $"{p.choppiness:F2}";
 
@@ -459,6 +807,42 @@ namespace OceanFFT
 
             _meshResSlider.SetValueWithoutNotify(p.meshResolution);
             _meshResVal.text = $"{p.meshResolution}×{p.meshResolution}";
+
+            SyncColorPicker(_waterColorPicker, p.waterColor);
+            SyncColorPicker(_secondaryColorPicker, p.secondaryColor);
+            SyncColorPicker(_foamColorPicker, p.foamColor);
+
+            _foamIntensitySlider.SetValueWithoutNotify(p.foamIntensity);
+            _foamIntensityVal.text = $"{p.foamIntensity:F2}";
+
+            _foamThresholdSlider.SetValueWithoutNotify(p.foamThreshold);
+            _foamThresholdVal.text = $"{p.foamThreshold:F2}";
+
+            _foamLifetimeSlider.SetValueWithoutNotify(p.foamLifetime);
+            _foamLifetimeVal.text = p.foamLifetime <= 0f ? "off" : $"{p.foamLifetime:F1} s";
+
+            bool hdriFound = OceanEnvironment.FindMap(oceanSimulation.EnvironmentMaps, p.environmentName) != null;
+            _hdriNameText.text = hdriFound ? p.environmentName : $"brak: {p.environmentName}";
+
+            _skyExposureSlider.SetValueWithoutNotify(p.skyExposure);
+            _skyExposureVal.text = $"{p.skyExposure:F2}";
+
+            _skyRotationSlider.SetValueWithoutNotify(p.skyRotationDeg);
+            _skyRotationVal.text = $"{p.skyRotationDeg:F0}°";
+
+            _sunAzimuthSlider.SetValueWithoutNotify(p.sunAzimuthDeg);
+            _sunAzimuthVal.text = $"{p.sunAzimuthDeg:F0}°";
+
+            _sunElevationSlider.SetValueWithoutNotify(p.sunElevationDeg);
+            _sunElevationVal.text = $"{p.sunElevationDeg:F0}°";
+
+            _sunIntensitySlider.SetValueWithoutNotify(p.sunIntensity);
+            _sunIntensityVal.text = $"{p.sunIntensity:F2}";
+
+            SyncColorPicker(_sunColorPicker, p.sunColor);
+
+            if (_sunFollowsSkyText != null)
+                _sunFollowsSkyText.text = p.sunFollowsSky ? "Słońce obraca się z niebem: tak" : "Słońce obraca się z niebem: nie";
 
             _timeScaleSlider.SetValueWithoutNotify(p.timeScale);
             _timeScaleVal.text = $"{p.timeScale:F2}×";
@@ -474,6 +858,9 @@ namespace OceanFFT
 
             foreach (KeyValuePair<OceanDebugViewMode, Image> kv in _viewButtons)
                 kv.Value.color = kv.Key == p.debugViewMode ? ButtonActiveColor : ButtonBgColor;
+
+            foreach (KeyValuePair<OceanPresetType, Image> kv in _defaultPresetButtons)
+                kv.Value.color = kv.Key == oceanSimulation.DefaultPreset ? ButtonActiveColor : ButtonBgColor;
 
             _suppressCallbacks = false;
         }
