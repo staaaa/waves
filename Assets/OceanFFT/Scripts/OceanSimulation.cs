@@ -4,9 +4,6 @@ using UnityEngine.Rendering;
 
 namespace OceanFFT
 {
-    /// <summary>
-    /// Coordinates the Tessendorf GPU IFFT solver, tiled ocean mesh generation, and URP material binding.
-    /// </summary>
     [ExecuteAlways]
     public class OceanSimulation : MonoBehaviour
     {
@@ -20,6 +17,8 @@ namespace OceanFFT
         private static readonly int PropScatterColor = Shader.PropertyToID("_ScatterColor");
         private static readonly int PropFoamColor = Shader.PropertyToID("_FoamColor");
         private static readonly int PropFoamIntensity = Shader.PropertyToID("_FoamIntensity");
+        private static readonly int PropSplitSide = Shader.PropertyToID("_SplitSide");
+        private static readonly int PropSplitPosition = Shader.PropertyToID("_SplitPosition");
 
         [Header("Assets")]
         [SerializeField] private ComputeShader fftComputeShader;
@@ -48,6 +47,19 @@ namespace OceanFFT
         private readonly OceanEnvironment _environment = new OceanEnvironment();
         private Material _fallbackSkybox;
 
+        private readonly OceanSpectrumFilter _spectrumFilter = new OceanSpectrumFilter();
+        private float _pendingTimeStep;
+
+        private OceanParameters _parametersB;
+        private bool _hasParametersB;
+        private bool _splitEnabled;
+        private float _splitPosition = 0.5f;
+        private OceanFFTSolver _solverB;
+        private Material _materialB;
+        private bool _spectrumDirtyB = true;
+        private bool _materialsDirty = true;
+        private bool _appliedSplitState;
+
         public const string HdriFolder = "Assets/OceanFFT/HDRIs";
         public const string SkyboxMaterialPath = "Assets/OceanFFT/Materials/OceanSkybox.mat";
 
@@ -60,6 +72,53 @@ namespace OceanFFT
         public int TotalTriangles => parameters.meshResolution * parameters.meshResolution * 2 * TotalTileCount;
         public bool Is32BitIndexFormat => _tileMesh != null && _tileMesh.indexFormat == IndexFormat.UInt32;
         public float SimulationTime => _simTime;
+
+        public OceanSpectrumFilter SpectrumFilter => _spectrumFilter;
+
+        public OceanFFTSolver Solver => _solver;
+
+        public void StepTime(float seconds)
+        {
+            _pendingTimeStep += seconds;
+        }
+
+        public bool HasParametersB => _hasParametersB;
+        public OceanParameters ParametersB => _parametersB;
+
+        public bool SplitScreenEnabled
+        {
+            get => _splitEnabled && _hasParametersB;
+            set => _splitEnabled = value;
+        }
+
+        public float SplitPosition
+        {
+            get => _splitPosition;
+            set => _splitPosition = Mathf.Clamp(value, 0.05f, 0.95f);
+        }
+
+        public void StoreParametersB()
+        {
+            _parametersB = parameters;
+            _hasParametersB = true;
+            _spectrumDirtyB = true;
+        }
+
+        public void SwapParametersAB()
+        {
+            if (!_hasParametersB)
+                return;
+
+            OceanParameters oldA = parameters;
+            OceanParameters newA = _parametersB;
+            newA.timeScale = oldA.timeScale;
+            newA.paused = oldA.paused;
+            newA.debugViewMode = oldA.debugViewMode;
+
+            _parametersB = oldA;
+            _spectrumDirtyB = true;
+            SetParameters(newA);
+        }
 
         public void SetAssets(ComputeShader computeShader, Material material)
         {
@@ -100,7 +159,6 @@ namespace OceanFFT
             set => defaultPreset = value;
         }
 
-        /// <summary>Loads a config file (name inside OceanConfigs/) and applies it. Never throws.</summary>
         public bool LoadConfig(string fileName, out string message)
         {
             if (!OceanConfig.TryLoad(fileName, out OceanPresetType preset, out OceanParameters loaded, out message))
@@ -264,6 +322,11 @@ namespace OceanFFT
         {
             float dt = Application.isPlaying ? Time.deltaTime : 0f;
             float simDt = parameters.paused ? 0f : dt * parameters.timeScale;
+            if (_pendingTimeStep != 0f)
+            {
+                simDt += _pendingTimeStep;
+                _pendingTimeStep = 0f;
+            }
             _simTime += simDt;
 
             InitializeAndStep(simDt);
@@ -307,36 +370,119 @@ namespace OceanFFT
             }
             else
             {
-                float maxH = parameters.EstimateMaxWaveHeight();
-                OceanMeshGenerator.UpdateMeshBounds(_tileMesh, parameters.patchSize, maxH, maxH * parameters.choppiness);
+                ComputeBoundsExtents(out float maxH, out float maxHorizontal);
+                OceanMeshGenerator.UpdateMeshBounds(_tileMesh, parameters.patchSize, maxH, maxHorizontal);
             }
 
-            _solver.Evaluate(parameters, _simTime, ComputeFoamDecay(simDt));
-            BindMaterialProperties();
+            bool split = SplitScreenEnabled;
+
+            _solver.Evaluate(parameters, _simTime, ComputeFoamDecay(simDt, parameters.foamLifetime), _spectrumFilter);
+            BindMaterialProperties(oceanMaterial, _solver, parameters, split ? 1 : 0);
+
+            if (split)
+                StepSolverB(simDt);
+            else
+                ReleaseSolverB();
+
+            UpdateRendererMaterials(split);
             _environment.Apply(parameters, EnvironmentMaps, skyboxMaterial != null ? skyboxMaterial : _fallbackSkybox, sunLight);
 
             _appliedParameters = parameters;
             _hasAppliedOnce = true;
         }
 
-        private float ComputeFoamDecay(float simDt)
+        private void StepSolverB(float simDt)
+        {
+            if (_solverB == null)
+            {
+                _solverB = new OceanFFTSolver(fftComputeShader);
+                _spectrumDirtyB = true;
+            }
+
+            if (_materialB == null)
+            {
+                _materialB = new Material(oceanMaterial) { name = "OceanSurface (B)", hideFlags = HideFlags.DontSave };
+                // Only A casts shadows, otherwise both wave fields would land in the shadow map.
+                _materialB.SetShaderPassEnabled("ShadowCaster", false);
+                _materialsDirty = true;
+            }
+
+            if (_spectrumDirtyB)
+            {
+                _solverB.RebuildInitialSpectrum(_parametersB);
+                _spectrumDirtyB = false;
+            }
+
+            _solverB.Evaluate(_parametersB, _simTime, ComputeFoamDecay(simDt, _parametersB.foamLifetime));
+            BindMaterialProperties(_materialB, _solverB, _parametersB, 2);
+        }
+
+        private void ReleaseSolverB()
+        {
+            if (_solverB == null)
+                return;
+
+            _solverB.Dispose();
+            _solverB = null;
+            _spectrumDirtyB = true;
+        }
+
+        private void UpdateRendererMaterials(bool split)
+        {
+            bool useB = split && _materialB != null;
+            if (!_materialsDirty && useB == _appliedSplitState)
+                return;
+
+            Material[] mats = useB ? new[] { oceanMaterial, _materialB } : new[] { oceanMaterial };
+            for (int i = 0; i < _tileObjects.Count; i++)
+            {
+                if (_tileObjects[i] == null)
+                    continue;
+                MeshRenderer mr = _tileObjects[i].GetComponent<MeshRenderer>();
+                if (mr != null)
+                    mr.sharedMaterials = mats;
+            }
+
+            _appliedSplitState = useB;
+            _materialsDirty = false;
+        }
+
+        private void ComputeBoundsExtents(out float maxHeight, out float maxHorizontal)
+        {
+            maxHeight = parameters.EstimateMaxWaveHeight();
+            maxHorizontal = maxHeight * parameters.choppiness;
+            if (SplitScreenEnabled)
+            {
+                float hB = _parametersB.EstimateMaxWaveHeight();
+                maxHeight = Mathf.Max(maxHeight, hB);
+                maxHorizontal = Mathf.Max(maxHorizontal, hB * _parametersB.choppiness);
+            }
+
+            // Isolated modes can be scaled far above the spectrum's natural height.
+            if (_spectrumFilter.IsolationActive && _spectrumFilter.equalAmplitude)
+                maxHeight = Mathf.Max(maxHeight, _spectrumFilter.modeAmplitude * 1.5f);
+        }
+
+        private static float ComputeFoamDecay(float simDt, float foamLifetime)
         {
             // Outside play mode nothing advances, so keep foam instantaneous (no stale trails after edits).
-            if (!Application.isPlaying || parameters.foamLifetime <= 0f)
+            if (!Application.isPlaying || foamLifetime <= 0f)
                 return 0f;
-            if (parameters.paused)
+            // Paused (or time scale 0): keep the foam as it is.
+            if (Mathf.Approximately(simDt, 0f))
                 return 1f;
-            return Mathf.Exp(-simDt / parameters.foamLifetime);
+            // Abs: when time runs backwards foam still fades instead of growing.
+            return Mathf.Exp(-Mathf.Abs(simDt) / foamLifetime);
         }
 
         private void RebuildMeshAndTiles()
         {
-            float maxH = parameters.EstimateMaxWaveHeight();
+            ComputeBoundsExtents(out float maxH, out float maxHorizontal);
             _tileMesh = OceanMeshGenerator.BuildTileMesh(
                 parameters.meshResolution,
                 parameters.patchSize,
                 maxH,
-                maxH * parameters.choppiness,
+                maxHorizontal,
                 _tileMesh
             );
 
@@ -370,23 +516,29 @@ namespace OceanFFT
                     _tileObjects.Add(tileGo);
                 }
             }
+
+            _materialsDirty = true;
         }
 
-        private void BindMaterialProperties()
+        private void BindMaterialProperties(Material material, OceanFFTSolver solver, in OceanParameters p, int splitSide)
         {
-            if (oceanMaterial == null || _solver == null)
+            if (material == null || solver == null)
                 return;
 
-            oceanMaterial.SetTexture(PropDisplacementMap, _solver.DisplacementMap);
-            oceanMaterial.SetTexture(PropNormalMap, _solver.NormalMap);
-            oceanMaterial.SetFloat(PropPatchSize, Mathf.Max(parameters.patchSize, 0.1f));
-            oceanMaterial.SetFloat(PropMeshResolution, parameters.meshResolution);
-            oceanMaterial.SetInt(PropDebugMode, (int)parameters.debugViewMode);
-            oceanMaterial.SetFloat(PropHeightVisRange, Mathf.Max(parameters.EstimateMaxWaveHeight() * 0.65f, 1f));
-            oceanMaterial.SetColor(PropBaseColor, parameters.waterColor);
-            oceanMaterial.SetColor(PropScatterColor, parameters.secondaryColor);
-            oceanMaterial.SetColor(PropFoamColor, parameters.foamColor);
-            oceanMaterial.SetFloat(PropFoamIntensity, parameters.foamIntensity);
+            material.SetTexture(PropDisplacementMap, solver.DisplacementMap);
+            material.SetTexture(PropNormalMap, solver.NormalMap);
+            material.SetFloat(PropPatchSize, Mathf.Max(p.patchSize, 0.1f));
+            // The mesh is always built from A, also when B is drawn on it.
+            material.SetFloat(PropMeshResolution, parameters.meshResolution);
+            // The view mode is shared, so both halves of a split screen show the same visualization.
+            material.SetInt(PropDebugMode, (int)parameters.debugViewMode);
+            material.SetFloat(PropHeightVisRange, Mathf.Max(p.EstimateMaxWaveHeight() * 0.65f, 1f));
+            material.SetColor(PropBaseColor, p.waterColor);
+            material.SetColor(PropScatterColor, p.secondaryColor);
+            material.SetColor(PropFoamColor, p.foamColor);
+            material.SetFloat(PropFoamIntensity, p.foamIntensity);
+            material.SetFloat(PropSplitSide, splitSide);
+            material.SetFloat(PropSplitPosition, _splitPosition);
         }
 
         private void ClearTileObjects()
@@ -415,6 +567,14 @@ namespace OceanFFT
                 _solver.Dispose();
                 _solver = null;
             }
+
+            ReleaseSolverB();
+            if (_materialB != null)
+            {
+                DestroyObjectSafe(_materialB);
+                _materialB = null;
+            }
+            _materialsDirty = true;
 
             if (_tileMesh != null)
             {
@@ -455,7 +615,7 @@ namespace OceanFFT
             p.sunAzimuthDeg = Mathf.Repeat(p.sunAzimuthDeg, 360f);
             p.sunElevationDeg = Mathf.Clamp(p.sunElevationDeg, -10f, 90f);
             p.sunIntensity = Mathf.Clamp(p.sunIntensity, 0f, 8f);
-            p.timeScale = Mathf.Clamp(p.timeScale, 0f, 3f);
+            p.timeScale = Mathf.Clamp(p.timeScale, -3f, 3f);
             return p;
         }
 

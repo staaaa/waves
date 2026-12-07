@@ -43,6 +43,8 @@ Material:
     - _ScatterStrength: 1
     - _Smoothness: 0.72
     - _SpecularStrength: 0.45
+    - _SplitPosition: 0.5
+    - _SplitSide: 0
     m_Colors:
     - _BaseColor: {r: 0.305, g: 0.538, b: 0.726, a: 1}
     - _CrestTint: {r: 0.14, g: 0.44, b: 0.58, a: 1}

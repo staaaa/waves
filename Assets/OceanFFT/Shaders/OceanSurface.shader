@@ -22,6 +22,8 @@ Shader "OceanFFT/OceanSurface"
         _MeshResolution ("Mesh Resolution", Float) = 128
         _HeightVisRange ("Height Visualization Range", Float) = 4
         _DebugMode ("Debug Mode", Int) = 0
+        _SplitSide ("A/B Split Side (0 off, 1 left, 2 right)", Float) = 0
+        _SplitPosition ("A/B Split Position", Range(0, 1)) = 0.5
     }
 
     SubShader
@@ -58,7 +60,18 @@ Shader "OceanFFT/OceanSurface"
             float _MeshResolution;
             float _HeightVisRange;
             int _DebugMode;
+            float _SplitSide;
+            float _SplitPosition;
         CBUFFER_END
+
+        // A/B comparison: the same tiles are drawn with two materials, each keeping one side of the divider.
+        void ApplySplitClip(float4 positionCS)
+        {
+            if (_SplitSide < 0.5)
+                return;
+            float sx = GetNormalizedScreenSpaceUV(positionCS).x;
+            clip(_SplitSide < 1.5 ? (_SplitPosition - sx) : (sx - _SplitPosition));
+        }
 
         struct OceanDisplacedVertex
         {
@@ -179,9 +192,57 @@ Shader "OceanFFT/OceanSurface"
                 return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
             }
 
+            half3 DebugHueToRgb(float h)
+            {
+                return saturate(abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+            }
+
+            half3 DebugDiverging(float v)
+            {
+                v = clamp(v, -1.0, 1.0);
+                half3 mid = half3(0.92h, 0.92h, 0.92h);
+                return v < 0.0 ? lerp(mid, half3(0.12h, 0.32h, 0.92h), -v) : lerp(mid, half3(0.92h, 0.25h, 0.12h), v);
+            }
+
+            // Same colormap as VisualizeTexture in OceanFFT.compute.
+            half3 DebugJacobian(float j)
+            {
+                if (j < 0.0)
+                    return half3(0.85h, 0.0h, 0.75h);                                                    // folded over itself
+                if (j < 1.0)
+                    return lerp(half3(1.0h, 0.35h, 0.05h), half3(0.95h, 0.95h, 0.95h), j);               // compressed
+                return lerp(half3(0.95h, 0.95h, 0.95h), half3(0.15h, 0.4h, 0.95h), saturate(j - 1.0));  // stretched
+            }
+
+            // Modes 3..7: Height, Displacement, Jacobian, Foam, TileUV (OceanDebugViewMode).
+            half3 DebugViewColor(float4 disp, float foam, float2 oceanUV)
+            {
+                float range = max(_HeightVisRange, 0.1);
+                if (_DebugMode == 3)
+                    return DebugDiverging(disp.y / range);
+                if (_DebugMode == 4)
+                {
+                    float2 d = disp.xz / range;
+                    half3 hue = DebugHueToRgb(atan2(d.y, d.x) / 6.28318530718 + 0.5);
+                    return lerp(half3(0.5h, 0.5h, 0.5h), hue, saturate(length(d) * 1.5));
+                }
+                if (_DebugMode == 5)
+                    return DebugJacobian(disp.w);
+                if (_DebugMode == 6)
+                    return lerp(half3(0.03h, 0.08h, 0.2h), half3(1.0h, 1.0h, 1.0h), saturate(foam));
+
+                // Tile UV: one color ramp per FFT patch, white lines where the patch repeats.
+                float2 f = frac(oceanUV);
+                float2 edge = min(f, 1.0 - f) / max(fwidth(oceanUV), 1e-5);
+                float tileLine = 1.0 - saturate(min(edge.x, edge.y) - 1.0);
+                half3 c = half3(f.x, f.y, 0.35h);
+                return lerp(c, half3(1.0h, 1.0h, 1.0h), tileLine);
+            }
+
             half4 frag(Varyings input) : SV_Target
             {
                 UNITY_SETUP_INSTANCE_ID(input);
+                ApplySplitClip(input.positionCS);
 
                 float4 normalFoam = SAMPLE_TEXTURE2D(_NormalMap, sampler_NormalMap, input.oceanUV);
                 float3 sampledNormal = normalFoam.xyz;
@@ -199,6 +260,14 @@ Shader "OceanFFT/OceanSurface"
 
                 half NdotL = saturate(dot(normalWS, mainLight.direction));
                 half shadowAtten = mainLight.distanceAttenuation * mainLight.shadowAttenuation;
+
+                if (_DebugMode >= 3)
+                {
+                    float4 dispSample = SAMPLE_TEXTURE2D(_DisplacementMap, sampler_DisplacementMap, input.oceanUV);
+                    half3 dbg = DebugViewColor(dispSample, normalFoam.w, input.oceanUV);
+                    // Mild lambert shading keeps the wave shape readable.
+                    return half4(MixFog(dbg * (0.55h + 0.45h * NdotL), input.fogFactor), 1.0h);
+                }
 
                 float hFactor = saturate(input.waveHeight / max(_HeightVisRange, 0.1) * 0.5 + 0.5);
                 half3 baseAlbedo = lerp(_TroughColor.rgb, _BaseColor.rgb, smoothstep(0.0, 0.65, hFactor));
@@ -363,6 +432,7 @@ Shader "OceanFFT/OceanSurface"
 
             half DepthFrag(Varyings input) : SV_Target
             {
+                ApplySplitClip(input.positionCS);
                 return input.positionCS.z;
             }
             ENDHLSL

@@ -4,6 +4,7 @@
 #pragma kernel IFFTHorizontal
 #pragma kernel IFFTVertical
 #pragma kernel FinalizeTextures
+#pragma kernel VisualizeTexture
 
 #define PI 3.14159265359
 #define TWO_PI 6.28318530718
@@ -29,6 +30,28 @@ float _FoamThreshold;
 float _FoamDecay;
 
 #define FOAM_SOFTNESS 0.3
+#define MAX_MODES 16
+
+// Educational spectrum filters (runtime only, see OceanSpectrumFilter.cs)
+float4 _ModeList[MAX_MODES];  // xy: isolated mode index (n, m)
+uint _ModeCount;              // 0 = no isolation (full spectrum)
+float _ModePairing;           // 1 = also keep the Hermitian partner (-n, -m)
+float _ModeEqualAmp;          // 1 = rescale isolated modes to _ModeAmplitude
+float _ModeAmplitude;         // metres
+float _BandMin;               // band-pass on mode radius |(n, m)|
+float _BandMax;
+
+// Texture visualization (pipeline inspector)
+Texture2D<float4> _VisSrc;
+RWTexture2D<float4> _VisDst;
+uint _VisMode;                // 0 complex log-magnitude + phase hue, 1 signed scalar, 2 unsigned scalar, 3 2D vector, 4 normal rgb, 5 Jacobian
+uint _VisComponent;
+float _VisRange;
+float _VisCenter;
+float _VisLogMin;
+float _VisLogMax;
+uint _VisMarkModes;
+float _VisGamma;               // 2.2 in Linear color space: the UAV target cannot be sRGB, so encode here
 
 // Buffers / Textures
 RWTexture2D<float4> _InitialSpectrum; // xy: h0(k), z: omega(k), w: unused
@@ -42,7 +65,7 @@ Texture2D<float2> _Src1;              // xy: Sx + i*Sz
 RWTexture2D<float4> _Dst0;
 RWTexture2D<float2> _Dst1;
 
-RWTexture2D<float4> _DisplacementMap; // xyz: (Dx*lambda, h, Dz*lambda), w: 1
+RWTexture2D<float4> _DisplacementMap; // xyz: (Dx*lambda, h, Dz*lambda), w: Jacobian J of the horizontal mapping
 RWTexture2D<float4> _NormalMap;       // xyz: normalize(-Sx, 1, -Sz), w: foam (persists across frames)
 
 float2 CMul(float2 a, float2 b)
@@ -86,6 +109,44 @@ uint ReverseBits(uint v, uint bits)
         v >>= 1u;
     }
     return r;
+}
+
+bool IsSelectedMode(int n, int m, bool withPartner)
+{
+    for (uint i = 0u; i < _ModeCount && i < (uint)MAX_MODES; i++)
+    {
+        int2 sel = int2(round(_ModeList[i].xy));
+        if (sel.x == n && sel.y == m)
+            return true;
+        if (withPartner && sel.x == -n && sel.y == -m)
+            return true;
+    }
+    return false;
+}
+
+float BandMask(int n, int m)
+{
+    float r = length(float2(n, m));
+    return (r >= _BandMin && r <= _BandMax) ? 1.0 : 0.0;
+}
+
+// Every factor depends on (n, m) and (-n, -m) symmetrically, so H(-k) = H*(k) survives the
+// filter (unless _ModePairing is switched off on purpose to show what breaks).
+float SpectrumFilterMask(int n, int m, float2 h0, float2 h0Neg)
+{
+    float mask = BandMask(n, m);
+    if (_ModeCount > 0u)
+    {
+        bool selected = IsSelectedMode(n, m, _ModePairing > 0.5);
+
+        // Wave amplitude of the pair is 2|H(k,t)| <= 2(|h0(k)| + |h0(-k)|) * gain.
+        float gain = 1.0;
+        if (_ModeEqualAmp > 0.5)
+            gain = _ModeAmplitude / max(2.0 * (length(h0) + length(h0Neg)), 1e-6);
+
+        mask *= selected ? gain : 0.0;
+    }
+    return mask;
 }
 
 [numthreads(8, 8, 1)]
@@ -190,6 +251,8 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
     int halfN = (int)(_Resolution >> 1);
     int n = (int)id.x - halfN;
     int m = (int)id.y - halfN;
+
+    hTilde *= SpectrumFilterMask(n, m, h0Data.xy, h0Neg);
 
     float dk = TWO_PI / max(_PatchSize, 0.001);
     float2 k = float2(n, m) * dk;
@@ -321,6 +384,105 @@ void FinalizeTextures(uint3 id : SV_DispatchThreadID)
     float foamPrev = _NormalMap[id.xy].w;
     float foam = max(foamNew, foamPrev * _FoamDecay);
 
-    _DisplacementMap[id.xy] = float4(dx, h, dz, 1.0);
+    _DisplacementMap[id.xy] = float4(dx, h, dz, jacobian);
     _NormalMap[id.xy] = float4(normal, foam);
+}
+
+float3 HueToRgb(float h)
+{
+    return saturate(abs(frac(h + float3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+}
+
+float3 DivergingColor(float v)
+{
+    v = clamp(v, -1.0, 1.0);
+    float3 mid = float3(0.92, 0.92, 0.92);
+    return v < 0.0 ? lerp(mid, float3(0.12, 0.32, 0.92), -v) : lerp(mid, float3(0.92, 0.25, 0.12), v);
+}
+
+float3 SequentialColor(float v)
+{
+    v = saturate(v);
+    float3 lo = lerp(float3(0.04, 0.03, 0.18), float3(0.08, 0.55, 0.62), saturate(v * 2.0));
+    return lerp(lo, float3(1.0, 0.9, 0.3), saturate(v * 2.0 - 1.0));
+}
+
+float3 JacobianColor(float j)
+{
+    if (j < 0.0)
+        return float3(0.85, 0.0, 0.75);                                                  // folded over itself
+    if (j < 1.0)
+        return lerp(float3(1.0, 0.35, 0.05), float3(0.95, 0.95, 0.95), j);               // compressed
+    return lerp(float3(0.95, 0.95, 0.95), float3(0.15, 0.4, 0.95), saturate(j - 1.0));  // stretched
+}
+
+float SelectComponent(float4 v, uint c)
+{
+    return c == 0u ? v.x : (c == 1u ? v.y : (c == 2u ? v.z : v.w));
+}
+
+[numthreads(8, 8, 1)]
+void VisualizeTexture(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _Resolution || id.y >= _Resolution)
+        return;
+
+    float4 src = _VisSrc[id.xy];
+    float range = abs(_VisRange) > 1e-6 ? _VisRange : 1.0;
+    float3 color;
+
+    if (_VisMode == 0u)
+    {
+        float2 z = _VisComponent == 0u ? src.xy : src.zw;
+        float mag = length(z);
+        float level = saturate((log10(max(mag, 1e-12)) - _VisLogMin) / max(_VisLogMax - _VisLogMin, 1e-3));
+        float phase = atan2(z.y, z.x) / TWO_PI + 0.5;
+        color = lerp(float3(1.0, 1.0, 1.0), HueToRgb(phase), 0.85) * level;
+    }
+    else if (_VisMode == 1u)
+    {
+        color = DivergingColor((SelectComponent(src, _VisComponent) - _VisCenter) / range);
+    }
+    else if (_VisMode == 2u)
+    {
+        color = SequentialColor((SelectComponent(src, _VisComponent) - _VisCenter) / range);
+    }
+    else if (_VisMode == 3u)
+    {
+        float2 d = src.xz / range;
+        float len = saturate(length(d));
+        float3 hue = HueToRgb(atan2(d.y, d.x) / TWO_PI + 0.5);
+        color = lerp(float3(0.5, 0.5, 0.5), hue, len);
+    }
+    else if (_VisMode == 4u)
+    {
+        color = src.xyz * 0.5 + 0.5;
+    }
+    else
+    {
+        color = JacobianColor(SelectComponent(src, _VisComponent));
+    }
+
+    // Spectrum views: dim modes removed by the band-pass and highlight isolated modes.
+    if (_VisMarkModes != 0u)
+    {
+        int halfN = (int)(_Resolution >> 1);
+        int n = (int)id.x - halfN;
+        int m = (int)id.y - halfN;
+        if (BandMask(n, m) < 0.5)
+            color *= 0.25;
+
+        if (_ModeCount > 0u)
+        {
+            if (IsSelectedMode(n, m, false))
+                color = float3(1.0, 1.0, 1.0);
+            else if (_ModePairing > 0.5 && IsSelectedMode(n, m, true))
+                color = float3(0.75, 0.75, 0.75);
+            else if (IsSelectedMode(n + 1, m, true) || IsSelectedMode(n - 1, m, true) ||
+                     IsSelectedMode(n, m + 1, true) || IsSelectedMode(n, m - 1, true))
+                color = float3(1.0, 0.1, 0.9);
+        }
+    }
+
+    _VisDst[id.xy] = float4(pow(saturate(color), _VisGamma), 1.0);
 }

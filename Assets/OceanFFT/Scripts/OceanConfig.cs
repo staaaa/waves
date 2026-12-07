@@ -4,11 +4,6 @@ using UnityEngine;
 
 namespace OceanFFT
 {
-    /// <summary>
-    /// JSON file schema: { "defaultPreset": "Moderate", "parameters": { ...OceanParameters... } }.
-    /// Note: enum fields inside "parameters" (fftResolution, debugViewMode) serialize as ints by JsonUtility
-    /// (fftResolution: 64/128/256/512, debugViewMode: 0/1/2). "defaultPreset" is a string (Calm/Moderate/Storm).
-    /// </summary>
     [Serializable]
     public class OceanConfigFile
     {
@@ -16,7 +11,6 @@ namespace OceanFFT
         public OceanParameters parameters;
     }
 
-    /// <summary>Tiny probe used for the first pass of loading (reads only defaultPreset).</summary>
     [Serializable]
     internal class OceanConfigPresetProbe
     {
@@ -34,7 +28,6 @@ namespace OceanFFT
         public static string DirectoryPath => Path.Combine(Application.streamingAssetsPath, DirectoryName);
         public static string DefaultFilePath => Path.Combine(DirectoryPath, DefaultFileName);
 
-        /// <summary>Removes invalid chars and the .json suffix typed by the user; empty gives the default base name.</summary>
         public static string SanitizeBaseName(string input)
         {
             string name = (input ?? string.Empty).Trim();
@@ -81,11 +74,6 @@ namespace OceanFFT
             }
         }
 
-        /// <summary>
-        /// Loads a config file from the config directory. Partial files are fine: the preset named by
-        /// "defaultPreset" is built first, then only fields present in the file overwrite it.
-        /// Never throws. Returns false (with message) if the file is missing or unparsable.
-        /// </summary>
         public static bool TryLoad(string fileName, out OceanPresetType defaultPreset, out OceanParameters parameters, out string message)
         {
             defaultPreset = FallbackPreset;
@@ -102,12 +90,10 @@ namespace OceanFFT
 
                 string json = File.ReadAllText(path);
 
-                // Pass 1: only the preset name.
                 OceanConfigPresetProbe probe = new OceanConfigPresetProbe();
                 JsonUtility.FromJsonOverwrite(json, probe);
                 ParsePresetOrFallback(probe.defaultPreset, out defaultPreset);
 
-                // Pass 2: overlay the file onto a wrapper pre-filled with that preset.
                 OceanConfigFile file = new OceanConfigFile
                 {
                     defaultPreset = defaultPreset.ToString(),
@@ -127,13 +113,19 @@ namespace OceanFFT
             }
         }
 
-        /// <summary>Writes the config (pretty-printed) into the config directory, creating it if needed. Never throws.</summary>
         public static bool TrySave(string fileName, OceanPresetType defaultPreset, in OceanParameters parameters, out string message)
         {
-            string path = Path.Combine(DirectoryPath, fileName);
+            return TrySaveToPath(Path.Combine(DirectoryPath, fileName), defaultPreset, parameters, out message);
+        }
+
+        public static bool TrySaveToPath(string path, OceanPresetType defaultPreset, in OceanParameters parameters, out string message)
+        {
+            string fileName = Path.GetFileName(path);
             try
             {
-                Directory.CreateDirectory(DirectoryPath);
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
                 OceanConfigFile file = new OceanConfigFile
                 {
                     defaultPreset = defaultPreset.ToString(),
@@ -150,5 +142,7 @@ namespace OceanFFT
                 return false;
             }
         }
+
+        public static string ScreenshotDirectoryPath => Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Screenshots"));
     }
 }
