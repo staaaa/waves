@@ -129,7 +129,7 @@ namespace OceanFFT
         public static readonly Color DefaultSecondaryColor = new Color(0.16f, 0.64f, 0.58f, 1f); // oceanic aquamarine
         public static readonly Color DefaultFoamColor = new Color(0.93f, 0.96f, 0.97f, 1f);
         public static readonly Color DefaultSunColor = new Color(1f, 0.96f, 0.9f, 1f);
-        public const string DefaultEnvironmentName = "kloofendal_48d_partly_cloudy_puresky_2k";
+        public const string DefaultEnvironmentName = "belfast_sunset_puresky_2k";
 
         public static OceanParameters Default => CreatePreset(OceanPresetType.Moderate);
 

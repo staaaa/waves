@@ -402,6 +402,7 @@ namespace OceanFFT
 
             LayoutElement headerLe = header.AddComponent<LayoutElement>();
             headerLe.preferredHeight = 66f;
+            headerLe.flexibleHeight = 0f;
 
             // Top row: title + collapse button
             GameObject topRow = CreateHorizontalRow("TitleRow", header.transform, 28f, 6f);

@@ -525,7 +525,7 @@ MonoBehaviour:
     foamIntensity: 0.85
     foamThreshold: 0.8
     foamLifetime: 1.2
-    environmentName: kloofendal_48d_partly_cloudy_puresky_2k
+    environmentName: belfast_sunset_puresky_2k
     skyExposure: 1
     skyRotationDeg: 0
     sunAzimuthDeg: 135
