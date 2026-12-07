@@ -494,16 +494,25 @@ MonoBehaviour:
     amplitude: 0.008
     smallWaveSuppression: 0.15
     directionalPower: 2.5
+    oppositeWaveFactor: 0.07
     seed: 42
     choppiness: 1.2
     patchSize: 100
+    geometryCutoff: 1.5
     fftResolution: 256
     meshResolution: 128
     tileCountX: 3
     tileCountZ: 3
+    waterColor: {r: 0.305, g: 0.538, b: 0.726, a: 1}
+    secondaryColor: {r: 0.16, g: 0.64, b: 0.58, a: 1}
+    foamColor: {r: 0.93, g: 0.96, b: 0.97, a: 1}
+    foamIntensity: 0.85
+    foamThreshold: 0.8
+    foamLifetime: 1.2
     timeScale: 1
     paused: 0
     debugViewMode: 0
+  defaultPreset: 1
 --- !u!1 &1000000010
 GameObject:
   m_ObjectHideFlags: 0

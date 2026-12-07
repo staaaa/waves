@@ -16,6 +16,10 @@ namespace OceanFFT
         private static readonly int PropMeshResolution = Shader.PropertyToID("_MeshResolution");
         private static readonly int PropDebugMode = Shader.PropertyToID("_DebugMode");
         private static readonly int PropHeightVisRange = Shader.PropertyToID("_HeightVisRange");
+        private static readonly int PropBaseColor = Shader.PropertyToID("_BaseColor");
+        private static readonly int PropScatterColor = Shader.PropertyToID("_ScatterColor");
+        private static readonly int PropFoamColor = Shader.PropertyToID("_FoamColor");
+        private static readonly int PropFoamIntensity = Shader.PropertyToID("_FoamIntensity");
 
         [Header("Assets")]
         [SerializeField] private ComputeShader fftComputeShader;
@@ -23,6 +27,9 @@ namespace OceanFFT
 
         [Header("Simulation Parameters")]
         [SerializeField] private OceanParameters parameters = OceanParameters.Default;
+
+        [Tooltip("Preset stored as 'defaultPreset' in config files. Does not change the current waves by itself.")]
+        [SerializeField] private OceanPresetType defaultPreset = OceanPresetType.Moderate;
 
         private readonly List<GameObject> _tileObjects = new List<GameObject>();
         private OceanFFTSolver _solver;
@@ -75,6 +82,49 @@ namespace OceanFFT
             _simTime = 0f;
         }
 
+        public OceanPresetType DefaultPreset
+        {
+            get => defaultPreset;
+            set => defaultPreset = value;
+        }
+
+        /// <summary>Loads a config file (name inside OceanConfigs/) and applies it. Never throws.</summary>
+        public bool LoadConfig(string fileName, out string message)
+        {
+            if (!OceanConfig.TryLoad(fileName, out OceanPresetType preset, out OceanParameters loaded, out message))
+                return false;
+
+            defaultPreset = preset;
+            SetParameters(loaded);
+            return true;
+        }
+
+        /// <summary>Saves current parameters plus defaultPreset. Never throws.</summary>
+        public bool SaveConfig(string fileName, out string message)
+        {
+            return OceanConfig.TrySave(fileName, defaultPreset, parameters, out message);
+        }
+
+        private void Awake()
+        {
+            // Play mode only: do not clobber inspector values in edit mode.
+            if (!Application.isPlaying)
+                return;
+
+            if (OceanConfig.Exists(OceanConfig.DefaultFileName))
+            {
+                if (LoadConfig(OceanConfig.DefaultFileName, out string msg))
+                    Debug.Log($"[OceanConfig] {msg}");
+                else
+                    Debug.LogWarning($"[OceanConfig] {msg}");
+            }
+            else
+            {
+                defaultPreset = OceanConfig.FallbackPreset;
+                ApplyPreset(OceanConfig.FallbackPreset);
+            }
+        }
+
         private void OnEnable()
         {
             ResolveMissingAssets();
@@ -116,10 +166,10 @@ namespace OceanFFT
         private void Update()
         {
             float dt = Application.isPlaying ? Time.deltaTime : 0f;
-            if (!parameters.paused)
-                _simTime += dt * parameters.timeScale;
+            float simDt = parameters.paused ? 0f : dt * parameters.timeScale;
+            _simTime += simDt;
 
-            InitializeAndStep(dt);
+            InitializeAndStep(simDt);
         }
 
         private void OnDisable()
@@ -132,7 +182,7 @@ namespace OceanFFT
             CleanupResources();
         }
 
-        private void InitializeAndStep(float _)
+        private void InitializeAndStep(float simDt)
         {
             if (fftComputeShader == null || oceanMaterial == null)
             {
@@ -164,11 +214,21 @@ namespace OceanFFT
                 OceanMeshGenerator.UpdateMeshBounds(_tileMesh, parameters.patchSize, maxH, maxH * parameters.choppiness);
             }
 
-            _solver.Evaluate(parameters, _simTime);
+            _solver.Evaluate(parameters, _simTime, ComputeFoamDecay(simDt));
             BindMaterialProperties();
 
             _appliedParameters = parameters;
             _hasAppliedOnce = true;
+        }
+
+        private float ComputeFoamDecay(float simDt)
+        {
+            // Outside play mode nothing advances, so keep foam instantaneous (no stale trails after edits).
+            if (!Application.isPlaying || parameters.foamLifetime <= 0f)
+                return 0f;
+            if (parameters.paused)
+                return 1f;
+            return Mathf.Exp(-simDt / parameters.foamLifetime);
         }
 
         private void RebuildMeshAndTiles()
@@ -225,6 +285,10 @@ namespace OceanFFT
             oceanMaterial.SetFloat(PropMeshResolution, parameters.meshResolution);
             oceanMaterial.SetInt(PropDebugMode, (int)parameters.debugViewMode);
             oceanMaterial.SetFloat(PropHeightVisRange, Mathf.Max(parameters.EstimateMaxWaveHeight() * 0.65f, 1f));
+            oceanMaterial.SetColor(PropBaseColor, parameters.waterColor);
+            oceanMaterial.SetColor(PropScatterColor, parameters.secondaryColor);
+            oceanMaterial.SetColor(PropFoamColor, parameters.foamColor);
+            oceanMaterial.SetFloat(PropFoamIntensity, parameters.foamIntensity);
         }
 
         private void ClearTileObjects()
@@ -270,11 +334,16 @@ namespace OceanFFT
             p.amplitude = Mathf.Clamp(p.amplitude, 0.0005f, 0.04f);
             p.smallWaveSuppression = Mathf.Clamp(p.smallWaveSuppression, 0.01f, 2f);
             p.directionalPower = Mathf.Clamp(p.directionalPower, 1f, 8f);
+            p.oppositeWaveFactor = Mathf.Clamp01(p.oppositeWaveFactor);
+            p.geometryCutoff = Mathf.Clamp(p.geometryCutoff, 0f, 4f);
             p.choppiness = Mathf.Clamp(p.choppiness, 0f, 2.5f);
             p.patchSize = Mathf.Clamp(p.patchSize, 20f, 300f);
             p.meshResolution = Mathf.Clamp(p.meshResolution, 32, 256);
-            p.tileCountX = Mathf.Clamp(p.tileCountX, 1, 5);
-            p.tileCountZ = Mathf.Clamp(p.tileCountZ, 1, 5);
+            p.tileCountX = Mathf.Clamp(p.tileCountX, 1, 20);
+            p.tileCountZ = Mathf.Clamp(p.tileCountZ, 1, 20);
+            p.foamIntensity = Mathf.Clamp01(p.foamIntensity);
+            p.foamThreshold = Mathf.Clamp(p.foamThreshold, 0f, 1.5f);
+            p.foamLifetime = Mathf.Clamp(p.foamLifetime, 0f, 5f);
             p.timeScale = Mathf.Clamp(p.timeScale, 0f, 3f);
             return p;
         }

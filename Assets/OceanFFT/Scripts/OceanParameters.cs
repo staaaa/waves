@@ -44,6 +44,10 @@ namespace OceanFFT
         [Range(1f, 8f)]
         public float directionalPower;
 
+        [Tooltip("Energy multiplier for waves travelling against the wind. 1 = symmetric (standing-wave peaks), ~0.07 = Tessendorf suggestion, 0 = none.")]
+        [Range(0f, 1f)]
+        public float oppositeWaveFactor;
+
         public uint seed;
 
         [Header("Geometry & IFFT")]
@@ -53,16 +57,41 @@ namespace OceanFFT
         [Range(20f, 300f)]
         public float patchSize;
 
+        [Tooltip("Low-pass on geometric displacement relative to mesh vertex spacing (1 = falls to 1/e at the mesh Nyquist wavelength). Normals keep full detail. 0 = off.")]
+        [Range(0f, 4f)]
+        public float geometryCutoff;
+
         public OceanFFTResolution fftResolution;
 
         [Range(32, 256)]
         public int meshResolution;
 
-        [Range(1, 5)]
+        [Range(1, 20)]
         public int tileCountX;
 
-        [Range(1, 5)]
+        [Range(1, 20)]
         public int tileCountZ;
+
+        [Header("Water Color")]
+        [Tooltip("Main water body color.")]
+        public Color waterColor;
+
+        [Tooltip("Second shade, shown where light scatters through thin wave crests.")]
+        public Color secondaryColor;
+
+        [Header("Foam")]
+        public Color foamColor;
+
+        [Range(0f, 1f)]
+        public float foamIntensity;
+
+        [Tooltip("Foam appears where the surface Jacobian (horizontal compression) drops below this value. 1 = any compression, lower = only sharp crests. Requires choppiness > 0.")]
+        [Range(0f, 1.5f)]
+        public float foamThreshold;
+
+        [Tooltip("Seconds for foam to fade after the crest passes. 0 = no trail.")]
+        [Range(0f, 5f)]
+        public float foamLifetime;
 
         [Header("Time & Debug View")]
         [Range(0f, 3f)]
@@ -71,6 +100,10 @@ namespace OceanFFT
         public bool paused;
 
         public OceanDebugViewMode debugViewMode;
+
+        public static readonly Color DefaultWaterColor = new Color(0.305f, 0.538f, 0.726f, 1f);
+        public static readonly Color DefaultSecondaryColor = new Color(0.16f, 0.64f, 0.58f, 1f); // oceanic aquamarine
+        public static readonly Color DefaultFoamColor = new Color(0.93f, 0.96f, 0.97f, 1f);
 
         public static OceanParameters Default => CreatePreset(OceanPresetType.Moderate);
 
@@ -85,6 +118,14 @@ namespace OceanFFT
                 tileCountZ = 3,
                 timeScale = 1f,
                 paused = false,
+                oppositeWaveFactor = 0.07f,
+                geometryCutoff = 1.5f,
+                waterColor = DefaultWaterColor,
+                secondaryColor = DefaultSecondaryColor,
+                foamColor = DefaultFoamColor,
+                foamIntensity = 0.85f,
+                foamThreshold = 0.8f,
+                foamLifetime = 1.2f,
                 debugViewMode = OceanDebugViewMode.Shaded
             };
 
@@ -132,6 +173,7 @@ namespace OceanFFT
             amplitude = presetValues.amplitude;
             smallWaveSuppression = presetValues.smallWaveSuppression;
             directionalPower = presetValues.directionalPower;
+            oppositeWaveFactor = presetValues.oppositeWaveFactor;
             choppiness = presetValues.choppiness;
             patchSize = presetValues.patchSize;
         }
@@ -153,7 +195,8 @@ namespace OceanFFT
                 && Mathf.Approximately(windDirectionDeg, other.windDirectionDeg)
                 && Mathf.Approximately(amplitude, other.amplitude)
                 && Mathf.Approximately(smallWaveSuppression, other.smallWaveSuppression)
-                && Mathf.Approximately(directionalPower, other.directionalPower);
+                && Mathf.Approximately(directionalPower, other.directionalPower)
+                && Mathf.Approximately(oppositeWaveFactor, other.oppositeWaveFactor);
         }
 
         public bool MeshEquals(in OceanParameters other)
