@@ -79,6 +79,7 @@ Shader "OceanFFT/OceanSurface"
             float waveHeight;
         };
 
+        // Surface point after Tessendorf's choppy displacement: x' = x + lambda D(x, t), y' = h(x, t)
         OceanDisplacedVertex DisplaceOceanVertex(float3 positionOS)
         {
             OceanDisplacedVertex o;

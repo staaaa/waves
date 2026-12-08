@@ -10,6 +10,23 @@
 #define TWO_PI 6.28318530718
 #define GRAVITY 9.81
 
+// Statistical FFT ocean after J. Tessendorf, "Simulating Ocean Water" (SIGGRAPH course notes, 2001).
+//
+// Height field as a finite Fourier sum over an N x N grid of wave vectors on a patch of size L:
+//     h(x, t) = sum_k  h~(k, t) * exp(i k.x)
+//     k = (2 pi n / L, 2 pi m / L),   n, m in [-N/2, N/2)
+//
+// Pixel <-> wave: spectrum texel (i, j) stores the complex amplitude of one plane wave with
+//     n = i - N/2,  m = j - N/2   (centered layout, texel N/2 = k = 0)
+//     direction = k / |k|,  wavelength = L / |(n, m)|,  angular frequency omega = sqrt(g |k|)
+// Texels (n, m) and (-n, -m) are conjugate partners; together they form one cosine wave.
+//
+// Pipeline:
+//   ComputeInitialSpectrum  h~0(k) from Gaussian noise shaped by the Phillips spectrum, plus omega(k)
+//   EvolveSpectrum          h~(k, t) via the dispersion relation, plus slope and choppy spectra
+//   IFFTHorizontal/Vertical 2D inverse FFT
+//   FinalizeTextures        undo centering, build displacement, normal, Jacobian and foam
+
 // Simulation parameters
 uint _Resolution;
 uint _Log2N;
@@ -88,6 +105,9 @@ float HashToFloat01(uint h)
     return ((h >> 8) + 1.0) / 16777216.0;
 }
 
+// Box-Muller transform: two independent N(0, 1) samples (xi_r, xi_i) per texel.
+// Tessendorf draws the real and imaginary parts of h~0(k) from this distribution,
+// which gives each wave a random amplitude (Rayleigh) and a uniformly random phase.
 float2 GaussianPair(uint2 id, uint seed)
 {
     uint s = id.x * 1973u + id.y * 9277u + seed * 26699u + 1337u;
@@ -167,6 +187,9 @@ void ComputeInitialSpectrum(uint3 id : SV_DispatchThreadID)
         return;
     }
 
+    // Phillips spectrum (Tessendorf):
+    //     P(k) = A * exp(-1 / (k L_w)^2) / k^4 * |k^ . w^|^2,   L_w = V^2 / g
+    // L_w is the largest wave a wind of speed V can sustain; exp(-1/(k L_w)^2) cuts off waves longer than it.
     float k2 = kLen * kLen;
     float k4 = k2 * k2;
     float Lw = max((_WindSpeed * _WindSpeed) / GRAVITY, 0.001);
@@ -179,14 +202,22 @@ void ComputeInitialSpectrum(uint3 id : SV_DispatchThreadID)
     float directional = pow(max(abs(kDotW), 1e-5), _DirectionalPower);
     if (kDotW < 0.0)
         directional *= _OppositeWaveFactor;
+    // Tessendorf's small-wave suppression: multiply P(k) by exp(-k^2 l^2) with l << L_w.
+    // Removes very short waves, which the k^-4 law handles poorly and which converge badly.
     float smallWaveDamp = exp(-k2 * _SmallWaveSuppression * _SmallWaveSuppression);
 
     // Phillips spectrum integrated over discrete mode area dk^2 so RMS wave height stays physically consistent across N and L
     float phillips = _Amplitude * (exp(-1.0 / max(kLw2, 1e-6)) / k4) * directional * smallWaveDamp;
     float modeVariance = phillips * dk * dk;
 
+    // Fourier amplitude at t = 0:
+    //     h~0(k) = (xi_r + i xi_i) * sqrt(P(k) / 2)
+    // Here P(k) is already multiplied by dk^2 (modeVariance), so amplitudes do not depend on N or L.
     float2 gauss = GaussianPair(id.xy, _Seed);
     float2 h0 = gauss * sqrt(max(modeVariance, 0.0) * 0.5);
+
+    // Deep-water dispersion relation: omega^2(k) = g |k|.
+    // Phase speed omega/|k| = sqrt(g / |k|): long waves travel faster than short ones.
     float omega = sqrt(GRAVITY * kLen);
 
     _InitialSpectrum[id.xy] = float4(h0.x, h0.y, omega, 0.0);
@@ -238,6 +269,10 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
     float2 h0Neg = _InitialSpectrumRO[negId].xy;
     float2 h0NegConj = float2(h0Neg.x, -h0Neg.y);
 
+    // Time evolution:
+    //     h~(k, t) = h~0(k) exp(i omega t) + conj(h~0(-k)) exp(-i omega t)
+    // The two terms are waves moving along +k and -k. Building h~ this way guarantees
+    // h~(-k, t) = conj(h~(k, t)), so the inverse FFT of the height spectrum is real.
     float phase = h0Data.z * _SimTime;
     float c = cos(phase);
     float s = sin(phase);
@@ -259,6 +294,8 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
     float geoMask = exp(-kLen * kLen * _GeometryCutoffLength * _GeometryCutoffLength);
     float2 hGeo = hTilde * geoMask;
 
+    // Choppy waves: horizontal displacement spectrum D~(k, t) = -i (k / |k|) h~(k, t).
+    // Each wave moves surface points toward its crests, which sharpens crests and flattens troughs.
     // Pack Dx + i*Dz into one complex spectrum using linearity of IFFT
     float2 dPacked = float2(0.0, 0.0);
     if (kLen > 1e-5)
@@ -272,6 +309,7 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
         );
     }
 
+    // Exact slope from the spectrum: grad h(x, t) = sum_k  i k h~(k, t) exp(i k.x).
     // Pack Sx + i*Sz into one complex spectrum:
     // Sx_tilde = i * k.x * hTilde, Sz_tilde = i * k.y * hTilde
     // Sx_tilde + i * Sz_tilde = (-k.y + i * k.x) * hTilde
@@ -284,6 +322,9 @@ void EvolveSpectrum(uint3 id : SV_DispatchThreadID)
     _Dst1[id.xy] = sPacked;
 }
 
+// Inverse FFT of h(x, t) = sum_k h~(k, t) exp(i k.x). The 2D transform is separable:
+// log2(N) radix-2 butterfly passes along rows, then log2(N) along columns.
+// Each pass: out = a + twiddle * b, with indices and twiddles precomputed by ComputeButterfly.
 [numthreads(8, 8, 1)]
 void IFFTHorizontal(uint3 id : SV_DispatchThreadID)
 {
@@ -358,12 +399,14 @@ void FinalizeTextures(uint3 id : SV_DispatchThreadID)
     float dx = -d0.z * _Choppiness;
     float dz = -d0.w * _Choppiness;
 
+    // Normal from the slope: N = normalize(-dh/dx, 1, -dh/dz)
     float sx = d1.x;
     float sz = d1.y;
     float3 normal = normalize(float3(-sx, 1.0, -sz));
 
     // Jacobian of the horizontal mapping x -> x + D(x). J < 1 where choppy displacement
     // compresses the surface (pinched crests), J < 0 where it folds over: that is where foam forms.
+    // J = (1 + dDx/dx)(1 + dDz/dz) - (dDx/dz)(dDz/dx); the sign of J detects folding.
     int2 p = int2(id.xy);
     float2 dL = LoadHorizontalDisplacement(p + int2(-1, 0));
     float2 dR = LoadHorizontalDisplacement(p + int2( 1, 0));
