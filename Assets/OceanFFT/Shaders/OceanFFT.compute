@@ -29,29 +29,28 @@ float _SimTime;
 float _FoamThreshold;
 float _FoamDecay;
 
-#define FOAM_SOFTNESS 0.3
+#define FOAM_SOFTNESS 0.4
 #define MAX_MODES 16
 
-// Educational spectrum filters (runtime only, see OceanSpectrumFilter.cs)
-float4 _ModeList[MAX_MODES];  // xy: isolated mode index (n, m)
-uint _ModeCount;              // 0 = no isolation (full spectrum)
-float _ModePairing;           // 1 = also keep the Hermitian partner (-n, -m)
-float _ModeEqualAmp;          // 1 = rescale isolated modes to _ModeAmplitude
-float _ModeAmplitude;         // metres
-float _BandMin;               // band-pass on mode radius |(n, m)|
+float4 _ModeList[MAX_MODES];
+uint _ModeCount;
+float _ModePairing;
+float _ModeEqualAmp;
+float _ModeAmplitude;
+float _BandMin;
 float _BandMax;
 
-// Texture visualization (pipeline inspector)
+// Texture visualization
 Texture2D<float4> _VisSrc;
 RWTexture2D<float4> _VisDst;
-uint _VisMode;                // 0 complex log-magnitude + phase hue, 1 signed scalar, 2 unsigned scalar, 3 2D vector, 4 normal rgb, 5 Jacobian
+uint _VisMode; // 0 complex log-magnitude + phase hue, 1 signed scalar, 2 unsigned scalar, 3 2D vector, 4 normal rgb, 5 Jacobian
 uint _VisComponent;
 float _VisRange;
 float _VisCenter;
 float _VisLogMin;
 float _VisLogMax;
 uint _VisMarkModes;
-float _VisGamma;               // 2.2 in Linear color space: the UAV target cannot be sRGB, so encode here
+float _VisGamma;
 
 // Buffers / Textures
 RWTexture2D<float4> _InitialSpectrum; // xy: h0(k), z: omega(k), w: unused
@@ -130,8 +129,7 @@ float BandMask(int n, int m)
     return (r >= _BandMin && r <= _BandMax) ? 1.0 : 0.0;
 }
 
-// Every factor depends on (n, m) and (-n, -m) symmetrically, so H(-k) = H*(k) survives the
-// filter (unless _ModePairing is switched off on purpose to show what breaks).
+// Every factor depends on (n, m) and (-n, -m) symmetrically, so H(-k) = H*(k) survives the filter
 float SpectrumFilterMask(int n, int m, float2 h0, float2 h0Neg)
 {
     float mask = BandMask(n, m);
@@ -163,8 +161,6 @@ void ComputeInitialSpectrum(uint3 id : SV_DispatchThreadID)
     float2 k = float2(n, m) * dk;
     float kLen = length(k);
 
-    // Index 0 maps to n = -N/2 (Nyquist): its +k partner is not representable, so the
-    // packed Dx + i*Dz IFFT is not Hermitian there and leaks a checkerboard. Drop it.
     if (kLen < 1e-5 || id.x == 0u || id.y == 0u)
     {
         _InitialSpectrum[id.xy] = float4(0.0, 0.0, 0.0, 0.0);
@@ -410,10 +406,10 @@ float3 SequentialColor(float v)
 float3 JacobianColor(float j)
 {
     if (j < 0.0)
-        return float3(0.85, 0.0, 0.75);                                                  // folded over itself
+        return float3(0.85, 0.0, 0.75);
     if (j < 1.0)
-        return lerp(float3(1.0, 0.35, 0.05), float3(0.95, 0.95, 0.95), j);               // compressed
-    return lerp(float3(0.95, 0.95, 0.95), float3(0.15, 0.4, 0.95), saturate(j - 1.0));  // stretched
+        return lerp(float3(1.0, 0.35, 0.05), float3(0.95, 0.95, 0.95), j);
+    return lerp(float3(0.95, 0.95, 0.95), float3(0.15, 0.4, 0.95), saturate(j - 1.0));
 }
 
 float SelectComponent(float4 v, uint c)

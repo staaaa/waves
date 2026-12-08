@@ -64,7 +64,6 @@ Shader "OceanFFT/OceanSurface"
             float _SplitPosition;
         CBUFFER_END
 
-        // A/B comparison: the same tiles are drawn with two materials, each keeping one side of the divider.
         void ApplySplitClip(float4 positionCS)
         {
             if (_SplitSide < 0.5)
@@ -150,8 +149,7 @@ Shader "OceanFFT/OceanSurface"
                 return output;
             }
 
-            // HDRI environment set globally by OceanEnvironment.
-            // _OceanEnvParams: x = sky rotation (rad), y = exposure, z = 1 if _OceanEnvMap is valid.
+            // _OceanEnvParams: x = sky rotation (rad), y = exposure, z = 1 if _OceanEnvMap is valid
             TEXTURECUBE(_OceanEnvMap);
             SAMPLER(sampler_OceanEnvMap);
             float4 _OceanEnvParams;
@@ -161,10 +159,8 @@ Shader "OceanFFT/OceanSurface"
                 if (_OceanEnvParams.z < 0.5)
                     return GlossyEnvironmentReflection(reflectDir, perceptualRoughness, 1.0h);
 
-                // Never reflect the empty lower hemisphere of a "puresky" HDRI.
                 float3 dir = normalize(float3(reflectDir.x, max(reflectDir.y, 0.02), reflectDir.z));
 
-                // Same rotation as Skybox/Cubemap's RotateAroundYInDegrees so reflections match the sky.
                 float s, c;
                 sincos(_OceanEnvParams.x, s, c);
                 dir = float3(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z);
@@ -204,17 +200,15 @@ Shader "OceanFFT/OceanSurface"
                 return v < 0.0 ? lerp(mid, half3(0.12h, 0.32h, 0.92h), -v) : lerp(mid, half3(0.92h, 0.25h, 0.12h), v);
             }
 
-            // Same colormap as VisualizeTexture in OceanFFT.compute.
             half3 DebugJacobian(float j)
             {
                 if (j < 0.0)
-                    return half3(0.85h, 0.0h, 0.75h);                                                    // folded over itself
+                    return half3(0.85h, 0.0h, 0.75h);
                 if (j < 1.0)
-                    return lerp(half3(1.0h, 0.35h, 0.05h), half3(0.95h, 0.95h, 0.95h), j);               // compressed
-                return lerp(half3(0.95h, 0.95h, 0.95h), half3(0.15h, 0.4h, 0.95h), saturate(j - 1.0));  // stretched
+                    return lerp(half3(1.0h, 0.35h, 0.05h), half3(0.95h, 0.95h, 0.95h), j);
+                return lerp(half3(0.95h, 0.95h, 0.95h), half3(0.15h, 0.4h, 0.95h), saturate(j - 1.0));
             }
 
-            // Modes 3..7: Height, Displacement, Jacobian, Foam, TileUV (OceanDebugViewMode).
             half3 DebugViewColor(float4 disp, float foam, float2 oceanUV)
             {
                 float range = max(_HeightVisRange, 0.1);
@@ -231,7 +225,6 @@ Shader "OceanFFT/OceanSurface"
                 if (_DebugMode == 6)
                     return lerp(half3(0.03h, 0.08h, 0.2h), half3(1.0h, 1.0h, 1.0h), saturate(foam));
 
-                // Tile UV: one color ramp per FFT patch, white lines where the patch repeats.
                 float2 f = frac(oceanUV);
                 float2 edge = min(f, 1.0 - f) / max(fwidth(oceanUV), 1e-5);
                 float tileLine = 1.0 - saturate(min(edge.x, edge.y) - 1.0);
@@ -265,14 +258,13 @@ Shader "OceanFFT/OceanSurface"
                 {
                     float4 dispSample = SAMPLE_TEXTURE2D(_DisplacementMap, sampler_DisplacementMap, input.oceanUV);
                     half3 dbg = DebugViewColor(dispSample, normalFoam.w, input.oceanUV);
-                    // Mild lambert shading keeps the wave shape readable.
                     return half4(MixFog(dbg * (0.55h + 0.45h * NdotL), input.fogFactor), 1.0h);
                 }
 
                 float hFactor = saturate(input.waveHeight / max(_HeightVisRange, 0.1) * 0.5 + 0.5);
                 half3 baseAlbedo = lerp(_TroughColor.rgb, _BaseColor.rgb, smoothstep(0.0, 0.65, hFactor));
 
-                // Second shade: light scattering through thin crests, strongest when looking toward the light.
+                // Second shade strongest when looking toward the light
                 half backLight = pow(saturate(dot(viewDirWS, -mainLight.direction) * 0.5h + 0.5h), 3.0h);
                 half scatterMask = smoothstep(0.45, 1.0, hFactor) * (0.55h + 0.9h * backLight);
                 baseAlbedo = lerp(baseAlbedo, _ScatterColor.rgb, saturate(scatterMask * _ScatterStrength));
@@ -292,16 +284,17 @@ Shader "OceanFFT/OceanSurface"
                 half specPower = exp2(10.0h * _Smoothness + 1.0h);
                 half3 specular = mainLight.color * (pow(NdotH, specPower) * _SpecularStrength * shadowAtten * NdotL);
 
-                // Schlick Fresnel (F0 = 0.02 for water) blending the water body toward the environment reflection.
+                // Schlick Fresnel, F0 = 0.02 for water
                 half NdotV = saturate(dot(normalWS, viewDirWS));
                 half fresnel = 0.02h + 0.98h * pow(1.0h - NdotV, 5.0h);
                 fresnel *= wire ? 0.0h : _FresnelStrength;
                 half3 reflectDir = reflect(-viewDirWS, normalWS);
                 half3 reflection = SampleOceanEnvironment(reflectDir, 1.0h - _Smoothness);
 
+                // blend with environment based on fresnel
                 half3 color = lerp(ambient + diffuse, reflection, fresnel) + specular;
 
-                // Foam: Jacobian mask from the compute pass, broken up with world-space noise.
+                // add foam
                 if (!wire)
                 {
                     float2 foamP = input.positionWS.xz;
